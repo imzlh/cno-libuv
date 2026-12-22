@@ -20,6 +20,8 @@
 
 #include <assert.h>
 #include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "uv.h"
 #include "uv/embedder.h"
@@ -32,6 +34,12 @@ RB_HEAD(uv_signal_tree_s, uv_signal_s);
 
 static struct uv_signal_tree_s uv__signal_tree = RB_INITIALIZER(uv__signal_tree);
 static CRITICAL_SECTION uv__signal_lock;
+
+static int uv__signal_ingress_debug(void) {
+  static int enabled = -1;
+  if (enabled < 0) enabled = getenv("CNO_DEBUG_SIGNAL_INGRESS") != NULL;
+  return enabled;
+}
 
 enum {
   UV__SIGNAL_TARGETED = 0x40000000,
@@ -116,6 +124,8 @@ int uv__signal_dispatch(int signum) {
     if (handle->u.reserved[0] != NULL) {
       uv_signal_ingress_t* ingress = handle->u.reserved[0];
       targeted = ingress->ingress_cb(ingress->opaque, signum) != 0;
+      if (uv__signal_ingress_debug())
+        fprintf(stderr, "[uv-signal] dispatch signum=%d targeted=%d\n", signum, targeted);
     }
 
     previous = InterlockedCompareExchange(
@@ -288,6 +298,11 @@ void uv__process_signal_req(uv_loop_t* loop, uv_signal_t* handle,
   if (dispatched_signum == handle->signum) {
     if (handle->u.reserved[0] != NULL) {
       uv_signal_ingress_t* ingress = handle->u.reserved[0];
+      if (uv__signal_ingress_debug())
+        fprintf(stderr, "[uv-signal] deliver signum=%d targeted=%d pending=0x%lx\n",
+                dispatched_signum,
+                (pending & UV__SIGNAL_TARGETED) != 0,
+                pending);
       ingress->delivery_cb(handle, dispatched_signum,
                            (pending & UV__SIGNAL_TARGETED) != 0);
     } else {
