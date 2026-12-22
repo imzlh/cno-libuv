@@ -49,7 +49,11 @@ int uv__signal_start(uv_signal_t* handle,
 
 void uv__signals_init(void) {
   InitializeCriticalSection(&uv__signal_lock);
-  if (!SetConsoleCtrlHandler(uv__signal_control_handler, TRUE))
+  if (!SetConsoleCtrlHandler(uv__signal_control_handler, TRUE) ||
+      /* A ConPTY child can inherit the parent's CONSOLE_IGNORE_CTRL_C
+       * state. Registering a handler does not clear that process-wide mask,
+       * so CTRL_C_EVENT would be discarded before reaching the handler. */
+      !SetConsoleCtrlHandler(NULL, FALSE))
     abort();
 }
 
