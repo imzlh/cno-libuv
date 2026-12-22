@@ -1,0 +1,43 @@
+#ifndef UV_EMBEDDER_H_
+#define UV_EMBEDDER_H_
+
+#include "uv.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Runs under the signal lock: async-signal-safe, nonblocking work only;
+ * never re-enter libuv. Return nonzero to annotate the queued signal. */
+typedef int (*uv_signal_ingress_cb)(void* opaque, int signum);
+/* Replaces signal_cb; targeted is ORed when pending deliveries coalesce. */
+typedef void (*uv_signal_delivery_cb)(uv_signal_t* handle,
+                                      int signum,
+                                      int targeted);
+
+typedef struct {
+  uv_signal_t handle;
+  uv_signal_ingress_cb ingress_cb;
+  uv_signal_delivery_cb delivery_cb;
+  void* opaque;
+} uv_signal_ingress_t;
+
+/* Callback/opaque are fixed at init; referenced storage lives until close callback. */
+UV_EXTERN int uv_signal_ingress_init(uv_loop_t* loop,
+                                    uv_signal_ingress_t* handle,
+                                    uv_signal_ingress_cb ingress_cb,
+                                    uv_signal_delivery_cb delivery_cb,
+                                    void* opaque);
+
+#ifdef _WIN32
+/* Set a Windows TTY mode with terminal-generated signals optionally enabled. */
+UV_EXTERN int uv_tty_set_mode_with_cbreak(uv_tty_t* tty,
+                                          uv_tty_mode_t mode,
+                                          int cbreak);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* UV_EMBEDDER_H_ */

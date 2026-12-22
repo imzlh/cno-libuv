@@ -22,6 +22,7 @@
 #include <signal.h>
 
 #include "uv.h"
+#include "uv/embedder.h"
 #include "internal.h"
 #include "handle-inl.h"
 #include "req-inl.h"
@@ -31,6 +32,13 @@ RB_HEAD(uv_signal_tree_s, uv_signal_s);
 
 static struct uv_signal_tree_s uv__signal_tree = RB_INITIALIZER(uv__signal_tree);
 static CRITICAL_SECTION uv__signal_lock;
+
+enum {
+  UV__SIGNAL_TARGETED = 0x40000000,
+  UV__SIGNAL_NUMBER_MASK = UV__SIGNAL_TARGETED - 1
+};
+
+STATIC_ASSERT(NSIG < UV__SIGNAL_TARGETED);
 
 static BOOL WINAPI uv__signal_control_handler(DWORD type);
 
@@ -92,11 +100,36 @@ int uv__signal_dispatch(int signum) {
   for (handle = RB_NFIND(uv_signal_tree_s, &uv__signal_tree, &lookup);
        handle != NULL && handle->signum == signum;
        handle = RB_NEXT(uv_signal_tree_s, handle)) {
-    unsigned long previous = InterlockedExchange(
-            (volatile LONG*) &handle->pending_signum, signum);
+    unsigned long previous;
+    unsigned long observed;
+    unsigned long pending;
+    int targeted;
 
     if (handle->flags & UV_SIGNAL_ONE_SHOT_DISPATCHED)
       continue;
+
+    targeted = 0;
+    if (handle->u.reserved[0] != NULL) {
+      uv_signal_ingress_t* ingress = handle->u.reserved[0];
+      targeted = ingress->ingress_cb(ingress->opaque, signum) != 0;
+    }
+
+    previous = InterlockedCompareExchange(
+        (volatile LONG*) &handle->pending_signum, 0, 0);
+    /* Publish annotation and signal together against loop-thread consumption. */
+    for (;;) {
+      pending = signum;
+      if (targeted ||
+          ((previous & UV__SIGNAL_NUMBER_MASK) == (unsigned long) signum &&
+           (previous & UV__SIGNAL_TARGETED)))
+        pending |= UV__SIGNAL_TARGETED;
+
+      observed = InterlockedCompareExchange(
+          (volatile LONG*) &handle->pending_signum, pending, previous);
+      if (observed == previous)
+        break;
+      previous = observed;
+    }
 
     if (!previous) {
       POST_COMPLETION_FOR_REQ(handle->loop, &handle->signal_req);
@@ -149,6 +182,7 @@ int uv_signal_init(uv_loop_t* loop, uv_signal_t* handle) {
   handle->pending_signum = 0;
   handle->signum = 0;
   handle->signal_cb = NULL;
+  handle->u.reserved[0] = NULL;
 
   UV_REQ_INIT(&handle->signal_req, UV_SIGNAL_REQ);
   handle->signal_req.data = handle;
@@ -233,20 +267,29 @@ int uv__signal_start(uv_signal_t* handle,
 
 void uv__process_signal_req(uv_loop_t* loop, uv_signal_t* handle,
     uv_req_t* req) {
-  long dispatched_signum;
+  unsigned long pending;
+  int dispatched_signum;
 
   assert(handle->type == UV_SIGNAL);
   assert(req->type == UV_SIGNAL_REQ);
 
-  dispatched_signum = InterlockedExchange(
+  pending = InterlockedExchange(
           (volatile LONG*) &handle->pending_signum, 0);
+  dispatched_signum = pending & UV__SIGNAL_NUMBER_MASK;
   assert(dispatched_signum != 0);
 
   /* Check if the pending signal equals the signum that we are watching for.
    * These can get out of sync when the handler is stopped and restarted while
    * the signal_req is pending. */
-  if (dispatched_signum == handle->signum)
-    handle->signal_cb(handle, dispatched_signum);
+  if (dispatched_signum == handle->signum) {
+    if (handle->u.reserved[0] != NULL) {
+      uv_signal_ingress_t* ingress = handle->u.reserved[0];
+      ingress->delivery_cb(handle, dispatched_signum,
+                           (pending & UV__SIGNAL_TARGETED) != 0);
+    } else {
+      handle->signal_cb(handle, dispatched_signum);
+    }
+  }
 
   if (handle->flags & UV_SIGNAL_ONE_SHOT)
     uv_signal_stop(handle);

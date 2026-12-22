@@ -535,6 +535,10 @@ void fs__open(uv_fs_t* req) {
     goto einval;
   }
 
+  /* TRUNCATE_EXISTING requires the GENERIC_WRITE access bit on Windows. */
+  if (disposition == TRUNCATE_EXISTING)
+    access |= GENERIC_WRITE;
+
   attributes |= FILE_ATTRIBUTE_NORMAL;
   if (flags & UV_FS_O_CREAT) {
     if (!((req->fs.info.mode & ~current_umask) & _S_IWRITE)) {
@@ -629,7 +633,14 @@ void fs__open(uv_fs_t* req) {
     return;
   }
 
-  fd = _open_osfhandle((intptr_t) file, flags);
+  /* CreateFileW has already applied access, open-action, and attribute flags.
+   * _open_osfhandle accepts only descriptor modes such as append/text/binary;
+   * passing UV_FS_O_WRONLY or UV_FS_O_RDWR makes it fail with EINVAL.
+   */
+  fd = _open_osfhandle((intptr_t) file,
+                       flags & (UV_FS_O_APPEND |
+                                _O_TEXT |
+                                _O_BINARY));
   if (fd < 0) {
     /* The only known failure mode for _open_osfhandle() is EMFILE, in which
      * case GetLastError() will return zero. However we'll try to handle other

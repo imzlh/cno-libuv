@@ -19,6 +19,7 @@
  */
 
 #include "uv.h"
+#include "uv/embedder.h"
 #include "internal.h"
 
 #include <assert.h>
@@ -35,6 +36,7 @@
 typedef struct {
   uv_signal_t* handle;
   int signum;
+  int targeted;
 } uv__signal_msg_t;
 
 RB_HEAD(uv__signal_tree_s, uv_signal_s);
@@ -197,6 +199,12 @@ static void uv__signal_handler(int signum) {
        handle = RB_NEXT(uv__signal_tree_s, handle)) {
     int r;
 
+    msg.targeted = 0;
+    if (handle->u.reserved[0] != NULL) {
+      uv_signal_ingress_t* ingress = handle->u.reserved[0];
+      msg.targeted = ingress->ingress_cb(ingress->opaque, signum) != 0;
+    }
+
     msg.signum = signum;
     msg.handle = handle;
 
@@ -349,6 +357,7 @@ int uv_signal_init(uv_loop_t* loop, uv_signal_t* handle) {
   handle->signum = 0;
   handle->caught_signals = 0;
   handle->dispatched_signals = 0;
+  handle->u.reserved[0] = NULL;
 
   return 0;
 }
@@ -478,7 +487,12 @@ void uv__signal_event(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
 
       if (msg->signum == handle->signum) {
         assert(!(handle->flags & UV_HANDLE_CLOSING));
-        handle->signal_cb(handle, handle->signum);
+        if (handle->u.reserved[0] != NULL) {
+          uv_signal_ingress_t* ingress = handle->u.reserved[0];
+          ingress->delivery_cb(handle, msg->signum, msg->targeted);
+        } else {
+          handle->signal_cb(handle, handle->signum);
+        }
       }
 
       handle->dispatched_signals++;

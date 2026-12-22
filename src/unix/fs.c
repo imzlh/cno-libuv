@@ -1274,6 +1274,14 @@ static int uv__fs_copyfile(uv_fs_t* req) {
     goto out;
   }
 
+  /* Reject directories before opening the destination.  The source fd is the
+   * identity that was validated; checking the path before uv_fs_copyfile()
+   * would leave a source-replacement window and could truncate the target. */
+  if (S_ISDIR(src_statsbuf.st_mode)) {
+    err = UV_EISDIR;
+    goto out;
+  }
+
   dst_flags = O_WRONLY | O_CREAT;
 
   if (req->flags & UV_FS_COPYFILE_EXCL)
@@ -1404,6 +1412,13 @@ static int uv__fs_copyfile(uv_fs_t* req) {
 
     if (bytes_written < 0) {
       err = bytes_written;
+      break;
+    }
+
+    if (bytes_written == 0) {
+      /* The source may have shrunk after fstat(). A zero-byte sendfile
+       * otherwise leaves bytes_to_send unchanged and spins forever. */
+      err = UV_EIO;
       break;
     }
 

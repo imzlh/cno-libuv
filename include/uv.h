@@ -1176,7 +1176,10 @@ enum uv_process_flags {
    * search for the exact file name before trying variants with
    * extensions like '.exe' or '.cmd'.
    */
-  UV_PROCESS_WINDOWS_FILE_PATH_EXACT_NAME = (1 << 7)
+  UV_PROCESS_WINDOWS_FILE_PATH_EXACT_NAME = (1 << 7),
+  /* Use the supplied Windows environment block as-is, without adding
+   * required variables from the parent environment. */
+  UV_PROCESS_WINDOWS_CLEAR_ENV = (1 << 8)
 };
 
 /*

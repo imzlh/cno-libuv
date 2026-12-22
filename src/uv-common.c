@@ -20,6 +20,7 @@
  */
 
 #include "uv.h"
+#include "uv/embedder.h"
 #include "uv-common.h"
 
 #include <assert.h>
@@ -185,6 +186,29 @@ size_t uv_req_size(uv_req_type type) {
 
 size_t uv_loop_size(void) {
   return sizeof(uv_loop_t);
+}
+
+
+int uv_signal_ingress_init(uv_loop_t* loop,
+                           uv_signal_ingress_t* handle,
+                           uv_signal_ingress_cb ingress_cb,
+                           uv_signal_delivery_cb delivery_cb,
+                           void* opaque) {
+  int err;
+
+  if (ingress_cb == NULL || delivery_cb == NULL)
+    return UV_EINVAL;
+
+  err = uv_signal_init(loop, &handle->handle);
+  if (err)
+    return err;
+
+  handle->ingress_cb = ingress_cb;
+  handle->delivery_cb = delivery_cb;
+  handle->opaque = opaque;
+  /* Signal handles keep this slot immutable while registered. */
+  handle->handle.u.reserved[0] = handle;
+  return 0;
 }
 
 

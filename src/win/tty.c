@@ -30,6 +30,7 @@
 #endif
 
 #include "uv.h"
+#include "uv/embedder.h"
 #include "internal.h"
 #include "handle-inl.h"
 #include "stream-inl.h"
@@ -364,7 +365,10 @@ static void uv__tty_capture_initial_style(
 }
 
 
-int uv_tty_set_mode(uv_tty_t* tty, uv_tty_mode_t mode) {
+static int uv_tty_set_mode_internal(uv_tty_t* tty,
+                                   uv_tty_mode_t mode,
+                                   int cbreak,
+                                   int apply_same_mode) {
   DWORD flags;
   DWORD try_set_flags;
   unsigned char was_reading;
@@ -376,7 +380,7 @@ int uv_tty_set_mode(uv_tty_t* tty, uv_tty_mode_t mode) {
     return UV_EINVAL;
   }
 
-  if ((int)mode == tty->tty.rd.mode.mode) {
+  if (!apply_same_mode && (int)mode == tty->tty.rd.mode.mode) {
     return 0;
   }
 
@@ -390,7 +394,8 @@ int uv_tty_set_mode(uv_tty_t* tty, uv_tty_mode_t mode) {
       InterlockedExchange(&uv__tty_console_in_need_mode_reset, 1);
       /* fallthrough */
     case UV_TTY_MODE_RAW:
-      flags = ENABLE_WINDOW_INPUT;
+      flags = ENABLE_WINDOW_INPUT |
+              (cbreak ? ENABLE_PROCESSED_INPUT : 0);
       break;
     case UV_TTY_MODE_IO:
       return UV_ENOTSUP;
@@ -434,6 +439,16 @@ int uv_tty_set_mode(uv_tty_t* tty, uv_tty_mode_t mode) {
   }
 
   return 0;
+}
+
+int uv_tty_set_mode(uv_tty_t* tty, uv_tty_mode_t mode) {
+  return uv_tty_set_mode_internal(tty, mode, 0, 0);
+}
+
+int uv_tty_set_mode_with_cbreak(uv_tty_t* tty,
+                                uv_tty_mode_t mode,
+                                int cbreak) {
+  return uv_tty_set_mode_internal(tty, mode, !!cbreak, 1);
 }
 
 

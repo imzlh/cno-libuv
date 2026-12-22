@@ -42,6 +42,7 @@ static uv_fs_t mkdir_req;
 static uv_fs_t open_req;
 static uv_fs_t read_req;
 static uv_fs_t rmdir_req;
+static uv_fs_t stat_req;
 static uv_fs_t unlink_req;
 static uv_fs_t write_req;
 
@@ -415,11 +416,48 @@ static void fs_open_flags(int add_flags) {
   writeFail(empty_dir, UV_EISDIR);
   readFail(empty_dir, UV_EISDIR);
 }
+
+static void truncate_without_create(int access) {
+  int r;
+  uv_file fd;
+
+  refresh();
+
+  r = uv_fs_open(NULL, &open_req, absent_file,
+                  access | UV_FS_O_TRUNC, 0, NULL);
+  ASSERT_EQ(r, UV_ENOENT);
+  ASSERT_EQ(open_req.result, UV_ENOENT);
+  uv_fs_req_cleanup(&open_req);
+
+  r = uv_fs_stat(NULL, &stat_req, dummy_file, NULL);
+  ASSERT_OK(r);
+  ASSERT_EQ(stat_req.statbuf.st_size, 1);
+  uv_fs_req_cleanup(&stat_req);
+
+  r = uv_fs_open(NULL, &open_req, dummy_file, access | UV_FS_O_TRUNC, 0, NULL);
+  ASSERT_GE(r, 0);
+  fd = open_req.result;
+  uv_fs_req_cleanup(&open_req);
+
+  r = uv_fs_close(NULL, &close_req, fd, NULL);
+  ASSERT_OK(r);
+  uv_fs_req_cleanup(&close_req);
+
+  r = uv_fs_stat(NULL, &stat_req, dummy_file, NULL);
+  ASSERT_OK(r);
+  ASSERT_EQ(stat_req.statbuf.st_size, 0);
+  uv_fs_req_cleanup(&stat_req);
+
+  cleanup();
+}
+
 TEST_IMPL(fs_open_flags) {
   setup();
 
   fs_open_flags(0);
   fs_open_flags(UV_FS_O_FILEMAP);
+  truncate_without_create(UV_FS_O_WRONLY);
+  truncate_without_create(UV_FS_O_RDWR);
 
   /* Cleanup. */
   rmdir(empty_dir);

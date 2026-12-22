@@ -1353,7 +1353,7 @@ TEST_IMPL(argument_escaping) {
   return 0;
 }
 
-int make_program_env(char** env_block, WCHAR** dst_ptr);
+int make_program_env(char** env_block, WCHAR** dst_ptr, int add_required_vars);
 
 TEST_IMPL(environment_creation) {
   size_t i;
@@ -1428,7 +1428,7 @@ TEST_IMPL(environment_creation) {
      }
   }
 
-  result = make_program_env(environment, &env);
+  result = make_program_env(environment, &env, 1);
   ASSERT_OK(result);
 
   for (str = env, prev = NULL; *str; prev = str, str += wcslen(str) + 1) {
