@@ -42,7 +42,8 @@ struct uv__work {
   pthread_t active_thread;
   uv__work_atomic_int active_thread_valid;
   uv__work_atomic_int interrupt_requested;
-  uv__work_atomic_int interrupt_ack;
+  uv__work_atomic_int interrupt_ack_count;
+  uv__work_atomic_int work_completed;
 #endif
 };
 

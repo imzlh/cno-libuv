@@ -231,6 +231,7 @@ void uv__work_submit(uv_loop_t* loop,
                      void (*done)(struct uv__work *w, int status));
 
 #ifndef _WIN32
+/* Returns 0 only after the active work callback has returned. */
 int uv__work_interrupt(struct uv__work* w);
 int uv__work_interrupt_requested(const struct uv__work* w);
 int uv__threadpool_interrupt_signal(void);

@@ -65,7 +65,7 @@ static void uv__threadpool_interrupt_handler(int signum) {
   struct uv__work* work = uv__current_work;
   if (work != NULL && signum == uv__interrupt_signal_cached &&
       atomic_load_explicit(&work->interrupt_requested, memory_order_acquire))
-    atomic_store_explicit(&work->interrupt_ack, 1, memory_order_release);
+    atomic_fetch_add_explicit(&work->interrupt_ack_count, 1, memory_order_release);
 }
 
 static void uv__threadpool_interrupt_init(void) {
@@ -93,33 +93,46 @@ int uv__work_interrupt_requested(const struct uv__work* w) {
 
 int uv__work_interrupt(struct uv__work* w) {
   const int signal_number = uv__interrupt_signal_number();
+  const uint64_t deadline = uv_hrtime() + UINT64_C(1000000000);
   if (signal_number < 0 || !uv__threadpool_interrupt_reserved() ||
       !atomic_load_explicit(&uv__interrupt_lock_free, memory_order_acquire) ||
       w == NULL || w->loop == NULL || w->done == NULL)
     return UV_ENOSYS;
 
   uv_mutex_lock(&w->loop->wq_mutex);
+  if (atomic_load_explicit(&w->work_completed, memory_order_acquire)) {
+    uv_mutex_unlock(&w->loop->wq_mutex);
+    return 0;
+  }
   if (!atomic_load_explicit(&w->active_thread_valid, memory_order_acquire) ||
       w->work == NULL) {
     uv_mutex_unlock(&w->loop->wq_mutex);
     return UV_EBUSY;
   }
 
-  atomic_store_explicit(&w->interrupt_ack, 0, memory_order_relaxed);
   atomic_store_explicit(&w->interrupt_requested, 1, memory_order_release);
-  int error = pthread_kill(w->active_thread, signal_number);
-  if (error != 0) {
-    atomic_store_explicit(&w->interrupt_requested, 0, memory_order_release);
-    uv_mutex_unlock(&w->loop->wq_mutex);
-    return UV__ERR(error);
-  }
-  unsigned int attempts = 0;
-  while (!atomic_load_explicit(&w->interrupt_ack, memory_order_acquire) && attempts++ < 100000)
-    sched_yield();
-  if (!atomic_load_explicit(&w->interrupt_ack, memory_order_acquire)) {
-    atomic_store_explicit(&w->interrupt_requested, 0, memory_order_release);
-    uv_mutex_unlock(&w->loop->wq_mutex);
-    return UV_EBUSY;
+  for (;;) {
+    if (atomic_load_explicit(&w->work_completed, memory_order_acquire))
+      break;
+
+    int acknowledged = atomic_load_explicit(&w->interrupt_ack_count, memory_order_acquire);
+    int error = pthread_kill(w->active_thread, signal_number);
+    if (error != 0) {
+      atomic_store_explicit(&w->interrupt_requested, 0, memory_order_release);
+      uv_mutex_unlock(&w->loop->wq_mutex);
+      return UV__ERR(error);
+    }
+
+    while (!atomic_load_explicit(&w->work_completed, memory_order_acquire) &&
+           atomic_load_explicit(&w->interrupt_ack_count, memory_order_acquire) == acknowledged &&
+           uv_hrtime() < deadline)
+      sched_yield();
+
+    if (uv_hrtime() >= deadline &&
+        !atomic_load_explicit(&w->work_completed, memory_order_acquire)) {
+      uv_mutex_unlock(&w->loop->wq_mutex);
+      return UV_EBUSY;
+    }
   }
   uv_mutex_unlock(&w->loop->wq_mutex);
   return 0;
@@ -219,13 +232,17 @@ static void worker(void* arg) {
     atomic_store_explicit(&w->active_thread_valid, 1, memory_order_release);
 #endif
     w->work(w);
+#ifndef _WIN32
+    /* The interrupt waiter holds wq_mutex until this becomes visible. */
+    atomic_store_explicit(&w->work_completed, 1, memory_order_release);
+#endif
 
     uv_mutex_lock(&w->loop->wq_mutex);
 #ifndef _WIN32
     uv__current_work = NULL;
     atomic_store_explicit(&w->active_thread_valid, 0, memory_order_release);
     atomic_store_explicit(&w->interrupt_requested, 0, memory_order_release);
-    atomic_store_explicit(&w->interrupt_ack, 0, memory_order_relaxed);
+    atomic_store_explicit(&w->interrupt_ack_count, 0, memory_order_relaxed);
 #endif
     w->work = NULL;  /* Signal uv_cancel() that the work req is done
                         executing. */
@@ -400,7 +417,8 @@ void uv__work_submit(uv_loop_t* loop,
 #ifndef _WIN32
   atomic_store_explicit(&w->active_thread_valid, 0, memory_order_relaxed);
   atomic_store_explicit(&w->interrupt_requested, 0, memory_order_relaxed);
-  atomic_store_explicit(&w->interrupt_ack, 0, memory_order_relaxed);
+  atomic_store_explicit(&w->interrupt_ack_count, 0, memory_order_relaxed);
+  atomic_store_explicit(&w->work_completed, 0, memory_order_relaxed);
 #endif
   post(&w->wq, kind);
 }
