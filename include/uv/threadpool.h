@@ -27,6 +27,12 @@
 #ifndef UV_THREADPOOL_H_
 #define UV_THREADPOOL_H_
 
+#if !defined(_WIN32) && !defined(__cplusplus)
+typedef _Atomic int uv__work_atomic_int;
+#else
+typedef int uv__work_atomic_int;
+#endif
+
 struct uv__work {
   void (*work)(struct uv__work *w);
   void (*done)(struct uv__work *w, int status);
@@ -34,9 +40,9 @@ struct uv__work {
   struct uv__queue wq;
 #ifndef _WIN32
   pthread_t active_thread;
-  _Atomic int active_thread_valid;
-  _Atomic int interrupt_requested;
-  _Atomic int interrupt_ack;
+  uv__work_atomic_int active_thread_valid;
+  uv__work_atomic_int interrupt_requested;
+  uv__work_atomic_int interrupt_ack;
 #endif
 };
 

@@ -49,6 +49,8 @@ static struct uv__queue slow_io_pending_wq;
 #ifndef _WIN32
 static _Thread_local struct uv__work* uv__current_work;
 static _Atomic int uv__interrupt_installed;
+static volatile sig_atomic_t uv__interrupt_signal_cached = -1;
+static _Atomic int uv__interrupt_lock_free;
 
 static int uv__interrupt_signal_number(void) {
 # if defined(__linux__) && defined(SIGRTMIN) && defined(SIGRTMAX)
@@ -61,7 +63,7 @@ static int uv__interrupt_signal_number(void) {
 
 static void uv__threadpool_interrupt_handler(int signum) {
   struct uv__work* work = uv__current_work;
-  if (work != NULL && signum == uv__interrupt_signal_number() &&
+  if (work != NULL && signum == uv__interrupt_signal_cached &&
       atomic_load_explicit(&work->interrupt_requested, memory_order_acquire))
     atomic_store_explicit(&work->interrupt_ack, 1, memory_order_release);
 }
@@ -69,6 +71,10 @@ static void uv__threadpool_interrupt_handler(int signum) {
 static void uv__threadpool_interrupt_init(void) {
   const int signal_number = uv__interrupt_signal_number();
   if (signal_number < 0) return;
+  _Atomic int lock_free_probe = 0;
+  if (!atomic_is_lock_free(&lock_free_probe)) return;
+  uv__interrupt_signal_cached = signal_number;
+  atomic_store_explicit(&uv__interrupt_lock_free, 1, memory_order_release);
   if (uv__signal_reserve(signal_number, uv__threadpool_interrupt_handler) == 0)
     atomic_store_explicit(&uv__interrupt_installed, 1, memory_order_release);
 }
@@ -88,6 +94,7 @@ int uv__work_interrupt_requested(const struct uv__work* w) {
 int uv__work_interrupt(struct uv__work* w) {
   const int signal_number = uv__interrupt_signal_number();
   if (signal_number < 0 || !uv__threadpool_interrupt_reserved() ||
+      !atomic_load_explicit(&uv__interrupt_lock_free, memory_order_acquire) ||
       w == NULL || w->loop == NULL || w->done == NULL)
     return UV_ENOSYS;
 
@@ -106,8 +113,14 @@ int uv__work_interrupt(struct uv__work* w) {
     uv_mutex_unlock(&w->loop->wq_mutex);
     return UV__ERR(error);
   }
-  while (!atomic_load_explicit(&w->interrupt_ack, memory_order_acquire))
+  unsigned int attempts = 0;
+  while (!atomic_load_explicit(&w->interrupt_ack, memory_order_acquire) && attempts++ < 100000)
     sched_yield();
+  if (!atomic_load_explicit(&w->interrupt_ack, memory_order_acquire)) {
+    atomic_store_explicit(&w->interrupt_requested, 0, memory_order_release);
+    uv_mutex_unlock(&w->loop->wq_mutex);
+    return UV_EBUSY;
+  }
   uv_mutex_unlock(&w->loop->wq_mutex);
   return 0;
 }
@@ -202,8 +215,8 @@ static void worker(void* arg) {
     w = uv__queue_data(q, struct uv__work, wq);
 #ifndef _WIN32
     w->active_thread = uv_thread_self();
-    atomic_store_explicit(&w->active_thread_valid, 1, memory_order_release);
     uv__current_work = w;
+    atomic_store_explicit(&w->active_thread_valid, 1, memory_order_release);
 #endif
     w->work(w);
 
@@ -276,6 +289,14 @@ void uv__threadpool_cleanup(void) {
 
   uv_mutex_destroy(&mutex);
   uv_cond_destroy(&cond);
+
+#ifndef _WIN32
+  if (atomic_load_explicit(&uv__interrupt_installed, memory_order_acquire)) {
+    (void)uv__signal_release(uv__interrupt_signal_number(),
+                             uv__threadpool_interrupt_handler);
+    atomic_store_explicit(&uv__interrupt_installed, 0, memory_order_release);
+  }
+#endif
 
   threads = NULL;
   nthreads = 0;

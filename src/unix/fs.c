@@ -1746,7 +1746,7 @@ static void uv__fs_work(struct uv__work* w) {
     X(MKDTEMP, uv__fs_mkdtemp(req));
     X(MKSTEMP, uv__fs_mkstemp(req));
     case UV_FS_OPEN:
-      if (uv__work_interrupt_requested(&req->work_req)) {
+      if (req->cb != NULL && uv__work_interrupt_requested(&req->work_req)) {
         errno = EINTR;
         r = -1;
       } else {
@@ -1773,7 +1773,7 @@ static void uv__fs_work(struct uv__work* w) {
     }
 #undef X
   } while (r == -1 && errno == EINTR && retry_on_eintr &&
-           !(req->fs_type == UV_FS_OPEN &&
+           !(req->fs_type == UV_FS_OPEN && req->cb != NULL &&
              uv__work_interrupt_requested(&req->work_req)));
 
   if (r == -1)

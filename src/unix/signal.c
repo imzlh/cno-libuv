@@ -150,6 +150,30 @@ int uv__signal_reserve(int signum, void (*handler)(int)) {
 }
 
 
+int uv__signal_release(int signum, void (*handler)(int)) {
+  sigset_t saved_sigmask;
+  struct sigaction current;
+  struct sigaction action;
+  int result = 0;
+
+  uv__signal_global_once_init();
+  uv__signal_block_and_lock(&saved_sigmask);
+  if (uv__signal_reserved_signum != signum ||
+      sigaction(signum, NULL, &current) != 0 || current.sa_handler != handler) {
+    result = UV_EINVAL;
+  } else {
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = SIG_DFL;
+    if (sigaction(signum, &action, NULL) != 0)
+      result = UV__ERR(errno);
+    else
+      uv__signal_reserved_signum = 0;
+  }
+  uv__signal_unlock_and_unblock(&saved_sigmask);
+  return result;
+}
+
+
 static int uv__signal_lock(void) {
   int r;
   char data;
