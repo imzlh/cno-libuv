@@ -289,6 +289,7 @@ void uv__fs_event_read(uv_loop_t* loop, uv__io_t* w, unsigned int events);
 void uv__inotify_read(uv_loop_t* loop, uv__io_t* w, unsigned int events);
 void uv__poll_io(uv_loop_t* loop, uv__io_t* w, unsigned int events);
 void uv__signal_event(uv_loop_t* loop, uv__io_t* w, unsigned int events);
+int uv__signal_reserve(int signum, void (*handler)(int));
 void uv__server_io(uv_loop_t* loop, uv__io_t* w, unsigned int events);
 void uv__stream_io(uv_loop_t* loop, uv__io_t* w, unsigned int events);
 void uv__udp_io(uv_loop_t* loop, uv__io_t* w, unsigned int events);

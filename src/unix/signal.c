@@ -43,6 +43,9 @@ RB_HEAD(uv__signal_tree_s, uv_signal_s);
 
 
 static int uv__signal_unlock(void);
+static void uv__signal_block_and_lock(sigset_t* saved_sigmask);
+static void uv__signal_unlock_and_unblock(sigset_t* saved_sigmask);
+static uv_signal_t* uv__signal_first_handle(int signum);
 static int uv__signal_start(uv_signal_t* handle,
                             uv_signal_cb signal_cb,
                             int signum,
@@ -53,6 +56,7 @@ static void uv__signal_unregister_handler(int signum);
 
 
 static uv_once_t uv__signal_global_init_guard = UV_ONCE_INIT;
+static int uv__signal_reserved_signum;
 static struct uv__signal_tree_s uv__signal_tree =
     RB_INITIALIZER(uv__signal_tree);
 static int uv__signal_lock_pipefd[2] = { -1, -1 };
@@ -111,6 +115,38 @@ static void uv__signal_global_reinit(void) {
 
 void uv__signal_global_once_init(void) {
   uv_once(&uv__signal_global_init_guard, uv__signal_global_init);
+}
+
+
+int uv__signal_reserve(int signum, void (*handler)(int)) {
+  sigset_t saved_sigmask;
+  struct sigaction previous;
+  struct sigaction action;
+  int result = 0;
+
+  if (signum <= 0 || handler == NULL)
+    return UV_EINVAL;
+
+  uv__signal_global_once_init();
+  uv__signal_block_and_lock(&saved_sigmask);
+
+  if (uv__signal_reserved_signum != 0 ||
+      uv__signal_first_handle(signum) != NULL ||
+      sigaction(signum, NULL, &previous) != 0 ||
+      previous.sa_handler != SIG_DFL) {
+    result = UV_EBUSY;
+  } else {
+    memset(&action, 0, sizeof(action));
+    sigfillset(&action.sa_mask);
+    action.sa_handler = handler;
+    if (sigaction(signum, &action, NULL) != 0)
+      result = UV__ERR(errno);
+    else
+      uv__signal_reserved_signum = signum;
+  }
+
+  uv__signal_unlock_and_unblock(&saved_sigmask);
+  return result;
 }
 
 
@@ -397,6 +433,12 @@ static int uv__signal_start(uv_signal_t* handle,
   if (signum == 0)
     return UV_EINVAL;
 
+#ifndef _WIN32
+  if (uv__threadpool_interrupt_reserved() &&
+      signum == uv__threadpool_interrupt_signal())
+    return UV_EBUSY;
+#endif
+
   /* Short circuit: if the signal watcher is already watching {signum} don't
    * go through the process of deregistering and registering the handler.
    * Additionally, this avoids pending signals getting lost in the small
@@ -413,6 +455,11 @@ static int uv__signal_start(uv_signal_t* handle,
   }
 
   uv__signal_block_and_lock(&saved_sigmask);
+
+  if (signum == uv__signal_reserved_signum) {
+    uv__signal_unlock_and_unblock(&saved_sigmask);
+    return UV_EBUSY;
+  }
 
   /* If at this point there are no active signal watchers for this signum (in
    * any of the loops), it's time to try and register a handler for it here.

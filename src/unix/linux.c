@@ -530,14 +530,6 @@ static int uv__use_io_uring(uint32_t flags) {
     return 0;
 #endif
 
-  /* SQPOLL is all kinds of buggy but epoll batching should work fine. */
-  if (0 == (flags & UV__IORING_SETUP_SQPOLL))
-    return 1;
-
-  /* Older kernels have a bug where the sqpoll thread uses 100% CPU. */
-  if (uv__kernel_version() < /*5.10.186*/0x050ABA)
-    return 0;
-
   use = atomic_load_explicit(&use_io_uring, memory_order_relaxed);
 
   if (use == 0) {
@@ -545,6 +537,17 @@ static int uv__use_io_uring(uint32_t flags) {
     use = val != NULL && atoi(val) > 0 ? 1 : -1;
     atomic_store_explicit(&use_io_uring, use, memory_order_relaxed);
   }
+
+  if (use < 0)
+    return 0;
+
+  /* SQPOLL is all kinds of buggy but epoll batching should work fine. */
+  if (0 == (flags & UV__IORING_SETUP_SQPOLL))
+    return 1;
+
+  /* Older kernels have a bug where the sqpoll thread uses 100% CPU. */
+  if (uv__kernel_version() < /*5.10.186*/0x050ABA)
+    return 0;
 
   return use > 0;
 #endif

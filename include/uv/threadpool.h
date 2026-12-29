@@ -32,6 +32,12 @@ struct uv__work {
   void (*done)(struct uv__work *w, int status);
   struct uv_loop_s* loop;
   struct uv__queue wq;
+#ifndef _WIN32
+  pthread_t active_thread;
+  _Atomic int active_thread_valid;
+  _Atomic int interrupt_requested;
+  _Atomic int interrupt_ack;
+#endif
 };
 
 #endif /* UV_THREADPOOL_H_ */

@@ -23,6 +23,10 @@
 
 #if !defined(_WIN32)
 # include "unix/internal.h"
+# include <errno.h>
+# include <pthread.h>
+# include <sched.h>
+# include <signal.h>
 #endif
 
 #include <stdlib.h>
@@ -42,6 +46,73 @@ static struct uv__queue wq;
 static struct uv__queue run_slow_work_message;
 static struct uv__queue slow_io_pending_wq;
 
+#ifndef _WIN32
+static _Thread_local struct uv__work* uv__current_work;
+static _Atomic int uv__interrupt_installed;
+
+static int uv__interrupt_signal_number(void) {
+# if defined(__linux__) && defined(SIGRTMIN) && defined(SIGRTMAX)
+  const int signal_number = SIGRTMIN + 5;
+  return signal_number <= SIGRTMAX ? signal_number : -1;
+# else
+  return -1;
+# endif
+}
+
+static void uv__threadpool_interrupt_handler(int signum) {
+  struct uv__work* work = uv__current_work;
+  if (work != NULL && signum == uv__interrupt_signal_number() &&
+      atomic_load_explicit(&work->interrupt_requested, memory_order_acquire))
+    atomic_store_explicit(&work->interrupt_ack, 1, memory_order_release);
+}
+
+static void uv__threadpool_interrupt_init(void) {
+  const int signal_number = uv__interrupt_signal_number();
+  if (signal_number < 0) return;
+  if (uv__signal_reserve(signal_number, uv__threadpool_interrupt_handler) == 0)
+    atomic_store_explicit(&uv__interrupt_installed, 1, memory_order_release);
+}
+
+int uv__threadpool_interrupt_signal(void) {
+  return uv__interrupt_signal_number();
+}
+
+int uv__threadpool_interrupt_reserved(void) {
+  return atomic_load_explicit(&uv__interrupt_installed, memory_order_acquire);
+}
+
+int uv__work_interrupt_requested(const struct uv__work* w) {
+  return atomic_load_explicit(&w->interrupt_requested, memory_order_acquire);
+}
+
+int uv__work_interrupt(struct uv__work* w) {
+  const int signal_number = uv__interrupt_signal_number();
+  if (signal_number < 0 || !uv__threadpool_interrupt_reserved() ||
+      w == NULL || w->loop == NULL || w->done == NULL)
+    return UV_ENOSYS;
+
+  uv_mutex_lock(&w->loop->wq_mutex);
+  if (!atomic_load_explicit(&w->active_thread_valid, memory_order_acquire) ||
+      w->work == NULL) {
+    uv_mutex_unlock(&w->loop->wq_mutex);
+    return UV_EBUSY;
+  }
+
+  atomic_store_explicit(&w->interrupt_ack, 0, memory_order_relaxed);
+  atomic_store_explicit(&w->interrupt_requested, 1, memory_order_release);
+  int error = pthread_kill(w->active_thread, signal_number);
+  if (error != 0) {
+    atomic_store_explicit(&w->interrupt_requested, 0, memory_order_release);
+    uv_mutex_unlock(&w->loop->wq_mutex);
+    return UV__ERR(error);
+  }
+  while (!atomic_load_explicit(&w->interrupt_ack, memory_order_acquire))
+    sched_yield();
+  uv_mutex_unlock(&w->loop->wq_mutex);
+  return 0;
+}
+#endif
+
 static unsigned int slow_work_thread_threshold(void) {
   return (nthreads + 1) / 2;
 }
@@ -60,6 +131,15 @@ static void worker(void* arg) {
   int is_slow_work;
 
   uv_thread_setname("libuv-worker");
+#ifndef _WIN32
+  const int interrupt_signal = uv__interrupt_signal_number();
+  if (interrupt_signal >= 0 && uv__threadpool_interrupt_reserved()) {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, interrupt_signal);
+    pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+  }
+#endif
   uv_sem_post((uv_sem_t*) arg);
   arg = NULL;
 
@@ -120,9 +200,20 @@ static void worker(void* arg) {
     uv_mutex_unlock(&mutex);
 
     w = uv__queue_data(q, struct uv__work, wq);
+#ifndef _WIN32
+    w->active_thread = uv_thread_self();
+    atomic_store_explicit(&w->active_thread_valid, 1, memory_order_release);
+    uv__current_work = w;
+#endif
     w->work(w);
 
     uv_mutex_lock(&w->loop->wq_mutex);
+#ifndef _WIN32
+    uv__current_work = NULL;
+    atomic_store_explicit(&w->active_thread_valid, 0, memory_order_release);
+    atomic_store_explicit(&w->interrupt_requested, 0, memory_order_release);
+    atomic_store_explicit(&w->interrupt_ack, 0, memory_order_relaxed);
+#endif
     w->work = NULL;  /* Signal uv_cancel() that the work req is done
                         executing. */
     uv__queue_insert_tail(&w->loop->wq, &w->wq);
@@ -269,6 +360,9 @@ static void init_once(void) {
   if (pthread_atfork(NULL, NULL, &reset_once))
     abort();
 #endif
+#ifndef _WIN32
+  uv__threadpool_interrupt_init();
+#endif
   init_threads();
 }
 
@@ -282,6 +376,11 @@ void uv__work_submit(uv_loop_t* loop,
   w->loop = loop;
   w->work = work;
   w->done = done;
+#ifndef _WIN32
+  atomic_store_explicit(&w->active_thread_valid, 0, memory_order_relaxed);
+  atomic_store_explicit(&w->interrupt_requested, 0, memory_order_relaxed);
+  atomic_store_explicit(&w->interrupt_ack, 0, memory_order_relaxed);
+#endif
   post(&w->wq, kind);
 }
 

@@ -230,6 +230,13 @@ void uv__work_submit(uv_loop_t* loop,
                      void (*work)(struct uv__work *w),
                      void (*done)(struct uv__work *w, int status));
 
+#ifndef _WIN32
+int uv__work_interrupt(struct uv__work* w);
+int uv__work_interrupt_requested(const struct uv__work* w);
+int uv__threadpool_interrupt_signal(void);
+int uv__threadpool_interrupt_reserved(void);
+#endif
+
 void uv__work_done(uv_async_t* handle);
 
 size_t uv__count_bufs(const uv_buf_t bufs[], unsigned int nbufs);

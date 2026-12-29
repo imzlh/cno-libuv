@@ -1745,7 +1745,14 @@ static void uv__fs_work(struct uv__work* w) {
     X(MKDIR, mkdir(req->path, req->mode));
     X(MKDTEMP, uv__fs_mkdtemp(req));
     X(MKSTEMP, uv__fs_mkstemp(req));
-    X(OPEN, uv__fs_open(req));
+    case UV_FS_OPEN:
+      if (uv__work_interrupt_requested(&req->work_req)) {
+        errno = EINTR;
+        r = -1;
+      } else {
+        r = uv__fs_open(req);
+      }
+      break;
     X(READ, uv__fs_read(req));
     X(SCANDIR, uv__fs_scandir(req));
     X(OPENDIR, uv__fs_opendir(req));
@@ -1765,7 +1772,9 @@ static void uv__fs_work(struct uv__work* w) {
     default: abort();
     }
 #undef X
-  } while (r == -1 && errno == EINTR && retry_on_eintr);
+  } while (r == -1 && errno == EINTR && retry_on_eintr &&
+           !(req->fs_type == UV_FS_OPEN &&
+             uv__work_interrupt_requested(&req->work_req)));
 
   if (r == -1)
     req->result = UV__ERR(errno);
