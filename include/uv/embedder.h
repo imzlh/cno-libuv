@@ -49,7 +49,8 @@ enum uv_fs_event_detail {
   UV_FS_EVENT_DETAIL_MODIFY = 0x2000,
   UV_FS_EVENT_DETAIL_DIRECTORY = 0x4000,
   UV_FS_EVENT_DETAIL_SELF = 0x8000,
-  UV_FS_EVENT_DETAIL_MASK = 0xff00
+  UV_FS_EVENT_DETAIL_OVERFLOW = 0x10000,
+  UV_FS_EVENT_DETAIL_MASK = 0x1ff00
 };
 
 UV_EXTERN int uv_fs_event_start_detailed(uv_fs_event_t* handle,

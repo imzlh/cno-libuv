@@ -2650,6 +2650,31 @@ static void maybe_free_watcher_list(struct watcher_list* w, uv_loop_t* loop) {
 }
 
 
+static void uv__inotify_mark_overflow(uv_handle_t* handle, void* arg) {
+  (void) arg;
+  if (handle->type == UV_FS_EVENT &&
+      (handle->flags & UV_HANDLE_FS_EVENT_DETAILS) &&
+      uv__is_active(handle) && !uv__is_closing(handle))
+    handle->flags |= UV_HANDLE_FS_EVENT_OVERFLOW_PENDING;
+}
+
+
+static void uv__inotify_notify_overflow(uv_handle_t* handle, void* arg) {
+  uv_fs_event_t* watcher;
+
+  (void) arg;
+  if (handle->type != UV_FS_EVENT ||
+      !(handle->flags & UV_HANDLE_FS_EVENT_OVERFLOW_PENDING))
+    return;
+  handle->flags &= ~UV_HANDLE_FS_EVENT_OVERFLOW_PENDING;
+  if (!(handle->flags & UV_HANDLE_FS_EVENT_DETAILS) ||
+      !uv__is_active(handle) || uv__is_closing(handle))
+    return;
+  watcher = (uv_fs_event_t*) handle;
+  watcher->cb(watcher, NULL, UV_CHANGE | UV_FS_EVENT_DETAIL_OVERFLOW, 0);
+}
+
+
 void uv__inotify_read(uv_loop_t* loop, uv__io_t* dummy, unsigned int events) {
   const struct inotify_event* e;
   struct watcher_list* w;
@@ -2678,6 +2703,12 @@ void uv__inotify_read(uv_loop_t* loop, uv__io_t* dummy, unsigned int events) {
     /* Now we have one or more inotify_event structs. */
     for (p = buf; p < buf + size; p += sizeof(*e) + e->len) {
       e = (const struct inotify_event*) p;
+
+      if (e->mask & IN_Q_OVERFLOW) {
+        uv_walk(loop, uv__inotify_mark_overflow, NULL);
+        uv_walk(loop, uv__inotify_notify_overflow, NULL);
+        continue;
+      }
 
       events = 0;
       if (e->mask & (IN_ATTRIB|IN_MODIFY))
@@ -2799,7 +2830,8 @@ int uv_fs_event_start(uv_fs_event_t* handle,
   RB_INSERT(watcher_root, uv__inotify_watchers(loop), w);
 
 no_insert:
-  handle->flags &= ~UV_HANDLE_FS_EVENT_DETAILS;
+  handle->flags &= ~(UV_HANDLE_FS_EVENT_DETAILS |
+                     UV_HANDLE_FS_EVENT_OVERFLOW_PENDING);
   uv__handle_start(handle);
   uv__queue_insert_tail(&w->watchers, &handle->watchers);
   handle->path = w->path;
@@ -2813,6 +2845,7 @@ no_insert:
 int uv_fs_event_stop(uv_fs_event_t* handle) {
   struct watcher_list* w;
 
+  handle->flags &= ~UV_HANDLE_FS_EVENT_OVERFLOW_PENDING;
   if (!uv__is_active(handle))
     return 0;
 
