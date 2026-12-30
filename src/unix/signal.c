@@ -130,10 +130,15 @@ int uv__signal_reserve(int signum, void (*handler)(int)) {
   uv__signal_global_once_init();
   uv__signal_block_and_lock(&saved_sigmask);
 
-  if (uv__signal_reserved_signum != 0 ||
+  if ((uv__signal_reserved_signum != 0 &&
+       uv__signal_reserved_signum != signum) ||
       uv__signal_first_handle(signum) != NULL ||
-      sigaction(signum, NULL, &previous) != 0 ||
-      previous.sa_handler != SIG_DFL) {
+      sigaction(signum, NULL, &previous) != 0) {
+    result = UV_EBUSY;
+  } else if (previous.sa_handler == handler) {
+    uv__signal_reserved_signum = signum;
+  } else if (uv__signal_reserved_signum != 0 ||
+             previous.sa_handler != SIG_DFL) {
     result = UV_EBUSY;
   } else {
     memset(&action, 0, sizeof(action));
