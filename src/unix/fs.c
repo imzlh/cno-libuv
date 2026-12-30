@@ -1709,11 +1709,26 @@ static int uv__fs_write_all(uv_fs_t* req) {
 
 
 static void uv__fs_work(struct uv__work* w) {
+  sigset_t saved_sigmask;
+  sigset_t interrupt_sigmask;
+  int restore_sigmask;
   int retry_on_eintr;
   uv_fs_t* req;
   int r;
 
   req = container_of(w, uv_fs_t, work_req);
+  restore_sigmask = 0;
+  if (req->fs_type == UV_FS_OPEN && req->cb != NULL &&
+      uv__threadpool_interrupt_reserved()) {
+    int interrupt_signal;
+
+    interrupt_signal = uv__threadpool_interrupt_signal();
+    sigemptyset(&interrupt_sigmask);
+    sigaddset(&interrupt_sigmask, interrupt_signal);
+    if (pthread_sigmask(SIG_UNBLOCK, &interrupt_sigmask, &saved_sigmask))
+      abort();
+    restore_sigmask = sigismember(&saved_sigmask, interrupt_signal);
+  }
   retry_on_eintr = !(req->fs_type == UV_FS_CLOSE ||
                      req->fs_type == UV_FS_READ);
 
@@ -1786,6 +1801,8 @@ static void uv__fs_work(struct uv__work* w) {
                  req->fs_type == UV_FS_LSTAT)) {
     req->ptr = &req->statbuf;
   }
+  if (restore_sigmask && pthread_sigmask(SIG_SETMASK, &saved_sigmask, NULL))
+    abort();
 }
 
 
