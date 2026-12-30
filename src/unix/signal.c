@@ -269,8 +269,8 @@ static void uv__signal_handler(int signum) {
     msg.handle = handle;
 
     /* write() should be atomic for small data chunks, so the entire message
-     * should be written at once. In theory the pipe could become full, in
-     * which case the user is out of luck.
+     * should be written at once. A full pipe drops ordinary signals, but
+     * targeted ingress is retained below for loop-thread delivery.
      */
     do {
       r = write(handle->loop->signal_pipefd[1], &msg, sizeof msg);
@@ -279,8 +279,15 @@ static void uv__signal_handler(int signum) {
     assert(r == sizeof msg ||
            (r == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)));
 
-    if (r != -1)
+    if (r != -1) {
       handle->caught_signals++;
+    } else if (msg.targeted && handle->u.reserved[0] != NULL) {
+      uv_signal_ingress_t* ingress = handle->u.reserved[0];
+      if (handle->u.reserved[1] == NULL) {
+        handle->u.reserved[1] = ingress;
+        handle->caught_signals++;
+      }
+    }
   }
 
   uv__signal_unlock();
@@ -353,9 +360,13 @@ static int uv__signal_loop_once_init(uv_loop_t* loop) {
 
 int uv__signal_loop_fork(uv_loop_t* loop) {
   struct uv__queue* q;
+  sigset_t saved_sigmask;
+  int err;
 
   if (loop->signal_pipefd[0] == -1)
     return 0;
+
+  uv__signal_block_and_lock(&saved_sigmask);
   uv__io_stop(loop, &loop->signal_io_watcher, POLLIN);
   uv__close(loop->signal_pipefd[0]);
   uv__close(loop->signal_pipefd[1]);
@@ -372,9 +383,12 @@ int uv__signal_loop_fork(uv_loop_t* loop) {
     sh = (uv_signal_t*) handle;
     sh->caught_signals = 0;
     sh->dispatched_signals = 0;
+    sh->u.reserved[1] = NULL;
   }
 
-  return uv__signal_loop_once_init(loop);
+  err = uv__signal_loop_once_init(loop);
+  uv__signal_unlock_and_unblock(&saved_sigmask);
+  return err;
 }
 
 
@@ -418,6 +432,7 @@ int uv_signal_init(uv_loop_t* loop, uv_signal_t* handle) {
   handle->caught_signals = 0;
   handle->dispatched_signals = 0;
   handle->u.reserved[0] = NULL;
+  handle->u.reserved[1] = NULL;
 
   return 0;
 }
@@ -540,7 +555,7 @@ void uv__signal_event(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
         continue;
 
       /* Otherwise, there was nothing there. */
-      return;
+      break;
     }
 
     /* Other errors really should never happen. */
@@ -582,6 +597,36 @@ void uv__signal_event(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
       continue;
     }
   } while (end == sizeof buf);
+
+  for (;;) {
+    uv_signal_t* pending_handle = NULL;
+    uv_signal_ingress_t* ingress = NULL;
+    sigset_t saved_sigmask;
+    int signum = 0;
+
+    uv__signal_block_and_lock(&saved_sigmask);
+    RB_FOREACH(handle, uv__signal_tree_s, &uv__signal_tree) {
+      if (handle->loop != loop || handle->u.reserved[0] == NULL)
+        continue;
+      ingress = handle->u.reserved[0];
+      if (handle->u.reserved[1] != ingress)
+        continue;
+      handle->u.reserved[1] = NULL;
+      pending_handle = handle;
+      signum = handle->signum;
+      break;
+    }
+    uv__signal_unlock_and_unblock(&saved_sigmask);
+
+    if (pending_handle == NULL)
+      break;
+
+    ingress->delivery_cb(pending_handle, signum, 1);
+    pending_handle->dispatched_signals++;
+    if ((pending_handle->flags & UV_SIGNAL_ONE_SHOT) &&
+        !uv__is_closing((uv_handle_t*) pending_handle))
+      uv__signal_stop(pending_handle);
+  }
 }
 
 
@@ -639,6 +684,11 @@ static void uv__signal_stop(uv_signal_t* handle) {
   removed_handle = RB_REMOVE(uv__signal_tree_s, &uv__signal_tree, handle);
   assert(removed_handle == handle);
   (void) removed_handle;
+
+  if (handle->u.reserved[0] != NULL && handle->u.reserved[1] != NULL) {
+    handle->u.reserved[1] = NULL;
+    handle->dispatched_signals++;
+  }
 
   /* Check if there are other active signal watchers observing this signal. If
    * not, unregister the signal handler.

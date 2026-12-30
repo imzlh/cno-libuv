@@ -208,6 +208,7 @@ int uv_signal_ingress_init(uv_loop_t* loop,
   handle->opaque = opaque;
   /* Signal handles keep this slot immutable while registered. */
   handle->handle.u.reserved[0] = handle;
+  handle->handle.u.reserved[1] = NULL;
   return 0;
 }
 
