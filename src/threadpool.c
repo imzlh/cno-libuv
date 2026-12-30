@@ -53,7 +53,7 @@ static _Atomic int uv__interrupt_installed;
 static volatile sig_atomic_t uv__interrupt_signal_cached = -1;
 static _Atomic int uv__interrupt_lock_free;
 
-static int uv__interrupt_signal_number(void) {
+static int uv__interrupt_preferred_signal(void) {
 # if defined(__linux__) && defined(SIGRTMIN) && defined(SIGRTMAX)
   const int signal_number = SIGRTMIN + 5;
   return signal_number <= SIGRTMAX ? signal_number : -1;
@@ -71,19 +71,38 @@ static void uv__threadpool_interrupt_handler(int signum) {
     atomic_fetch_add_explicit(&work->interrupt_ack_count, 1, memory_order_release);
 }
 
-static void uv__threadpool_interrupt_init(void) {
-  const int signal_number = uv__interrupt_signal_number();
-  if (signal_number < 0) return;
-  _Atomic int lock_free_probe = 0;
-  if (!atomic_is_lock_free(&lock_free_probe)) return;
-  uv__interrupt_signal_cached = signal_number;
-  atomic_store_explicit(&uv__interrupt_lock_free, 1, memory_order_release);
-  if (uv__signal_reserve(signal_number, uv__threadpool_interrupt_handler) == 0)
+static int uv__threadpool_reserve_interrupt(int signal_number) {
+  if (uv__signal_reserve(signal_number, uv__threadpool_interrupt_handler) == 0) {
+    uv__interrupt_signal_cached = signal_number;
     atomic_store_explicit(&uv__interrupt_installed, 1, memory_order_release);
+    return 1;
+  }
+  return 0;
+}
+
+static void uv__threadpool_interrupt_init(void) {
+  const int signal_number = uv__interrupt_preferred_signal();
+  _Atomic int lock_free_probe = 0;
+
+  if (atomic_load_explicit(&uv__interrupt_installed, memory_order_acquire))
+    return;
+  if (signal_number < 0 || !atomic_is_lock_free(&lock_free_probe)) return;
+  atomic_store_explicit(&uv__interrupt_lock_free, 1, memory_order_release);
+  if (uv__threadpool_reserve_interrupt(signal_number)) return;
+
+# if defined(__linux__) && defined(SIGRTMIN) && defined(SIGRTMAX)
+  for (int candidate = SIGRTMIN; candidate <= SIGRTMAX; candidate++) {
+    if (candidate == signal_number) continue;
+    if (uv__threadpool_reserve_interrupt(candidate)) return;
+  }
+# elif defined(SIGUSR1)
+  if (signal_number != SIGUSR1)
+    (void)uv__threadpool_reserve_interrupt(SIGUSR1);
+# endif
 }
 
 int uv__threadpool_interrupt_signal(void) {
-  return uv__interrupt_signal_number();
+  return uv__interrupt_signal_cached;
 }
 
 int uv__threadpool_interrupt_reserved(void) {
@@ -95,7 +114,7 @@ int uv__work_interrupt_requested(const struct uv__work* w) {
 }
 
 int uv__work_interrupt(struct uv__work* w) {
-  const int signal_number = uv__interrupt_signal_number();
+  const int signal_number = uv__threadpool_interrupt_signal();
   const uint64_t deadline = uv_hrtime() + UINT64_C(1000000000);
   if (signal_number < 0 || !uv__threadpool_interrupt_reserved() ||
       !atomic_load_explicit(&uv__interrupt_lock_free, memory_order_acquire) ||
@@ -193,7 +212,7 @@ static void worker(void* arg) {
 
   uv_thread_setname("libuv-worker");
 #ifndef _WIN32
-  const int interrupt_signal = uv__interrupt_signal_number();
+  const int interrupt_signal = uv__threadpool_interrupt_signal();
   if (interrupt_signal >= 0 && uv__threadpool_interrupt_reserved()) {
     sigset_t set;
     sigemptyset(&set);
@@ -344,7 +363,7 @@ void uv__threadpool_cleanup(void) {
 
 #ifndef _WIN32
   if (atomic_load_explicit(&uv__interrupt_installed, memory_order_acquire)) {
-    (void)uv__signal_release(uv__interrupt_signal_number(),
+    (void)uv__signal_release(uv__threadpool_interrupt_signal(),
                              uv__threadpool_interrupt_handler);
     atomic_store_explicit(&uv__interrupt_installed, 0, memory_order_release);
   }
