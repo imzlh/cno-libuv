@@ -67,6 +67,8 @@ UV_EXTERN int uv_fs_interrupt_open(uv_fs_t* req);
 UV_EXTERN int uv_fs_open_is_pending(const uv_fs_t* req);
 
 #ifdef _WIN32
+UV_EXTERN int uv_getrusage_process(uv_os_fd_t process, uv_rusage_t* rusage);
+
 /* Set a Windows TTY mode with terminal-generated signals optionally enabled. */
 UV_EXTERN int uv_tty_set_mode_with_cbreak(uv_tty_t* tty,
                                           uv_tty_mode_t mode,

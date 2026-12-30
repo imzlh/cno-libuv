@@ -52,8 +52,9 @@
 extern int snprintf(char*, size_t, const char*, ...);
 #endif
 
-#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || \
-    defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__) || \
+    defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || \
+    defined(__DragonFly__)
 # define UV__PROCESS_HAS_RUSAGE 1
 #endif
 

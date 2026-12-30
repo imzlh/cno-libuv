@@ -28,6 +28,7 @@
 #include <wchar.h>
 
 #include "uv.h"
+#include "uv/embedder.h"
 #include "internal.h"
 #include "handle-inl.h"
 #include "req-inl.h"
@@ -129,6 +130,7 @@ static int uv__utf8_to_utf16_alloc(const char* s, WCHAR** ws_ptr) {
 
 static void uv__process_init(uv_loop_t* loop, uv_process_t* handle) {
   uv__handle_init(loop, (uv_handle_t*) handle, UV_PROCESS);
+  handle->u.reserved[0] = NULL;
   handle->exit_cb = NULL;
   handle->pid = 0;
   handle->exit_signal = 0;
@@ -825,6 +827,7 @@ static void CALLBACK exit_wait_callback(void* data, BOOLEAN didTimeout) {
 
 /* Called on main thread after a child process has exited. */
 void uv__process_proc_exit(uv_loop_t* loop, uv_process_t* handle) {
+  uv_process_rusage_t* rusage;
   int64_t exit_code;
   DWORD status;
 
@@ -850,6 +853,11 @@ void uv__process_proc_exit(uv_loop_t* loop, uv_process_t* handle) {
     /* Unable to obtain the exit code. This should never happen. */
     exit_code = uv_translate_sys_error(GetLastError());
   }
+
+  rusage = handle->u.reserved[0];
+  if (rusage != NULL &&
+      uv_getrusage_process(handle->process_handle, &rusage->usage) == 0)
+    rusage->available = 1;
 
   /* Clean-up the process handle eagerly. */
   CloseHandle(handle->process_handle);

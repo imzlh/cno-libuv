@@ -28,6 +28,7 @@
 #include <wchar.h>
 
 #include "uv.h"
+#include "uv/embedder.h"
 #include "internal.h"
 
 /* clang-format off */
@@ -863,14 +864,18 @@ int uv_interface_addresses(uv_interface_address_t** addresses_ptr,
 }
 
 
-int uv_getrusage(uv_rusage_t *uv_rusage) {
+int uv_getrusage_process(uv_os_fd_t process, uv_rusage_t* rusage) {
   FILETIME create_time, exit_time, kernel_time, user_time;
-  SYSTEMTIME kernel_system_time, user_system_time;
+  ULARGE_INTEGER ticks;
   PROCESS_MEMORY_COUNTERS mem_counters;
   IO_COUNTERS io_counters;
+  uv_rusage_t usage;
   int ret;
 
-  ret = GetProcessTimes(GetCurrentProcess(),
+  if (rusage == NULL)
+    return UV_EINVAL;
+
+  ret = GetProcessTimes(process,
                         &create_time,
                         &exit_time,
                         &kernel_time,
@@ -879,47 +884,38 @@ int uv_getrusage(uv_rusage_t *uv_rusage) {
     return uv_translate_sys_error(GetLastError());
   }
 
-  ret = FileTimeToSystemTime(&kernel_time, &kernel_system_time);
-  if (ret == 0) {
-    return uv_translate_sys_error(GetLastError());
-  }
-
-  ret = FileTimeToSystemTime(&user_time, &user_system_time);
-  if (ret == 0) {
-    return uv_translate_sys_error(GetLastError());
-  }
-
-  ret = GetProcessMemoryInfo(GetCurrentProcess(),
+  ret = GetProcessMemoryInfo(process,
                              &mem_counters,
                              sizeof(mem_counters));
   if (ret == 0) {
     return uv_translate_sys_error(GetLastError());
   }
 
-  ret = GetProcessIoCounters(GetCurrentProcess(), &io_counters);
+  ret = GetProcessIoCounters(process, &io_counters);
   if (ret == 0) {
     return uv_translate_sys_error(GetLastError());
   }
 
-  memset(uv_rusage, 0, sizeof(*uv_rusage));
-
-  uv_rusage->ru_utime.tv_sec = user_system_time.wHour * 3600 +
-                               user_system_time.wMinute * 60 +
-                               user_system_time.wSecond;
-  uv_rusage->ru_utime.tv_usec = user_system_time.wMilliseconds * 1000;
-
-  uv_rusage->ru_stime.tv_sec = kernel_system_time.wHour * 3600 +
-                               kernel_system_time.wMinute * 60 +
-                               kernel_system_time.wSecond;
-  uv_rusage->ru_stime.tv_usec = kernel_system_time.wMilliseconds * 1000;
-
-  uv_rusage->ru_majflt = (uint64_t) mem_counters.PageFaultCount;
-  uv_rusage->ru_maxrss = (uint64_t) mem_counters.PeakWorkingSetSize / 1024;
-
-  uv_rusage->ru_oublock = (uint64_t) io_counters.WriteOperationCount;
-  uv_rusage->ru_inblock = (uint64_t) io_counters.ReadOperationCount;
-
+  memset(&usage, 0, sizeof(usage));
+  ticks.LowPart = user_time.dwLowDateTime;
+  ticks.HighPart = user_time.dwHighDateTime;
+  usage.ru_utime.tv_sec = (long) (ticks.QuadPart / 10000000ULL);
+  usage.ru_utime.tv_usec = (long) ((ticks.QuadPart % 10000000ULL) / 10ULL);
+  ticks.LowPart = kernel_time.dwLowDateTime;
+  ticks.HighPart = kernel_time.dwHighDateTime;
+  usage.ru_stime.tv_sec = (long) (ticks.QuadPart / 10000000ULL);
+  usage.ru_stime.tv_usec = (long) ((ticks.QuadPart % 10000000ULL) / 10ULL);
+  usage.ru_majflt = (uint64_t) mem_counters.PageFaultCount;
+  usage.ru_maxrss = (uint64_t) mem_counters.PeakWorkingSetSize / 1024;
+  usage.ru_oublock = (uint64_t) io_counters.WriteOperationCount;
+  usage.ru_inblock = (uint64_t) io_counters.ReadOperationCount;
+  *rusage = usage;
   return 0;
+}
+
+
+int uv_getrusage(uv_rusage_t* rusage) {
+  return uv_getrusage_process(GetCurrentProcess(), rusage);
 }
 
 
