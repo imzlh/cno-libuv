@@ -40,6 +40,38 @@ typedef struct {
 UV_EXTERN int uv_process_capture_rusage(uv_process_t* process,
                                        uv_process_rusage_t* rusage);
 
+#ifndef _WIN32
+UV_EXTERN int uv_process_get_exit_status(const uv_process_t* process,
+                                         int64_t* exit_status,
+                                         int* term_signal);
+
+typedef struct uv_process_adopt_s uv_process_adopt_t;
+typedef void (*uv_process_adopt_cb)(uv_process_adopt_t* process,
+                                    int64_t exit_status,
+                                    int term_signal,
+                                    int wait_error);
+
+struct uv_process_adopt_s {
+  uv_process_t handle;
+  uv_process_adopt_cb exit_cb;
+  int wait_error;
+  uv_pid_t owner_pid;
+};
+
+/* Loop-thread ownership transfer of a child PID; failure leaves storage
+ * untouched. Completion is deferred. Closing returns reap ownership. */
+UV_EXTERN int uv_process_adopt(uv_loop_t* loop,
+                               uv_process_adopt_t* process,
+                               uv_pid_t pid,
+                               uv_process_adopt_cb exit_cb);
+/* Returns one for a cached/new exit, zero while live, or a negative wait error.
+ * Terminal results detach the wait owner and suppress deferred callbacks. */
+UV_EXTERN int uv_process_adopt_wait(uv_process_adopt_t* process,
+                                    int blocking,
+                                    int64_t* exit_status,
+                                    int* term_signal);
+#endif
+
 enum uv_fs_event_detail {
   UV_FS_EVENT_DETAIL_CREATE = 0x0100,
   UV_FS_EVENT_DETAIL_REMOVE = 0x0200,

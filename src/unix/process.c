@@ -125,8 +125,92 @@ int uv__process_init(uv_loop_t* loop) {
 #endif
 
 
+static void uv__process_adopt_unwatch(uv_process_adopt_t* adopted) {
+#ifndef UV_USE_SIGCHLD
+  uv_process_t* process;
+  struct kevent event;
+  int result;
+
+  process = &adopted->handle;
+  if (!(process->flags & UV_HANDLE_PROCESS_EVENT))
+    return;
+  process->flags &= ~UV_HANDLE_PROCESS_EVENT;
+  process->loop->nfds--;
+  if (adopted->owner_pid != getpid())
+    return;
+  EV_SET(&event, process->pid, EVFILT_PROC, EV_DELETE, 0, 0, 0);
+  do
+    result = kevent(process->loop->backend_fd, &event, 1, NULL, 0, NULL);
+  while (result == -1 && errno == EINTR);
+  if (result != 0)
+    assert(errno == ENOENT || errno == ESRCH);
+#else
+  (void) adopted;
+#endif
+}
+
+
+static int uv__process_adopt_reap(uv_process_adopt_t* adopted, int options) {
+  uv_process_t* process;
+  int status;
+  pid_t pid;
+#ifdef UV__PROCESS_HAS_RUSAGE
+  uv_process_rusage_t* rusage;
+  struct rusage usage;
+#endif
+
+  process = &adopted->handle;
+  if (adopted->owner_pid != getpid()) {
+    adopted->wait_error = UV__ERR(ECHILD);
+    process->flags |= UV_HANDLE_ESRCH;
+    return adopted->wait_error;
+  }
+  do {
+#ifdef UV__PROCESS_HAS_RUSAGE
+    rusage = process->u.reserved[0];
+    if (rusage != NULL)
+      pid = wait4(process->pid, &status, options, &usage);
+    else
+#endif
+      pid = waitpid(process->pid, &status, options);
+  } while (pid == -1 && errno == EINTR);
+  if (pid == 0)
+    return 0;
+  if (pid == -1) {
+    adopted->wait_error = UV__ERR(errno);
+    process->status = 0;
+  } else {
+    assert(pid == process->pid);
+    process->status = status;
+#ifdef UV__PROCESS_HAS_RUSAGE
+    if (rusage != NULL) {
+      uv__rusage_set(&rusage->usage, &usage);
+      rusage->available = 1;
+    }
+#endif
+  }
+  process->flags |= UV_HANDLE_ESRCH;
+  return adopted->wait_error != 0 ? adopted->wait_error : 1;
+}
+
+
+static void uv__process_adopt_exit(uv_process_t* process,
+                                   int64_t exit_status,
+                                   int term_signal) {
+  uv_process_adopt_t* adopted;
+  uv_process_adopt_cb callback;
+
+  adopted = container_of(process, uv_process_adopt_t, handle);
+  callback = adopted->exit_cb;
+  adopted->exit_cb = NULL;
+  if (callback != NULL)
+    callback(adopted, exit_status, term_signal, adopted->wait_error);
+}
+
+
 void uv__wait_children(uv_loop_t* loop) {
   uv_process_t* process;
+  uv_process_adopt_t* adopted;
   int exit_status;
   int term_signal;
   int status;
@@ -147,6 +231,23 @@ void uv__wait_children(uv_loop_t* loop) {
   while (q != h) {
     process = uv__queue_data(q, uv_process_t, queue);
     q = uv__queue_next(q);
+
+    if (process->flags & UV_HANDLE_PROCESS_ADOPTED) {
+      adopted = container_of(process, uv_process_adopt_t, handle);
+      options = WNOHANG;
+#ifndef UV_USE_SIGCHLD
+      if (process->flags & UV_HANDLE_REAP) {
+        process->flags &= ~UV_HANDLE_REAP;
+        options = 0;
+      }
+#endif
+      if (uv__process_adopt_reap(adopted, options) == 0)
+        continue;
+      uv__process_adopt_unwatch(adopted);
+      uv__queue_remove(&process->queue);
+      uv__queue_insert_tail(&pending, &process->queue);
+      continue;
+    }
 
 #ifndef UV_USE_SIGCHLD
     if ((process->flags & UV_HANDLE_REAP) == 0)
@@ -194,11 +295,9 @@ void uv__wait_children(uv_loop_t* loop) {
     uv__queue_insert_tail(&pending, &process->queue);
   }
 
-  h = &pending;
-  q = uv__queue_head(h);
-  while (q != h) {
+  while (!uv__queue_empty(&pending)) {
+    q = uv__queue_head(&pending);
     process = uv__queue_data(q, uv_process_t, queue);
-    q = uv__queue_next(q);
 
     uv__queue_remove(&process->queue);
     uv__queue_init(&process->queue);
@@ -218,6 +317,151 @@ void uv__wait_children(uv_loop_t* loop) {
     process->exit_cb(process, exit_status, term_signal);
   }
   assert(uv__queue_empty(&pending));
+}
+
+
+int uv_process_get_exit_status(const uv_process_t* process,
+                                int64_t* exit_status,
+                                int* term_signal) {
+  const uv_process_adopt_t* adopted;
+
+  if (process == NULL || exit_status == NULL || term_signal == NULL ||
+      process->type != UV_PROCESS || process->pid <= 0 ||
+      uv__is_closing((const uv_handle_t*) process))
+    return UV_EINVAL;
+  if (process->flags & UV_HANDLE_PROCESS_ADOPTED) {
+    adopted = container_of(process, uv_process_adopt_t, handle);
+    if (adopted->owner_pid != getpid())
+      return UV__ERR(ECHILD);
+    if (adopted->wait_error != 0)
+      return adopted->wait_error;
+  }
+  if (!(process->flags & UV_HANDLE_ESRCH))
+    return 0;
+  *exit_status = WIFEXITED(process->status) ? WEXITSTATUS(process->status) : 0;
+  *term_signal = WIFSIGNALED(process->status) ? WTERMSIG(process->status) : 0;
+  return 1;
+}
+
+
+int uv_process_adopt(uv_loop_t* loop,
+                      uv_process_adopt_t* adopted,
+                      uv_pid_t pid,
+                      uv_process_adopt_cb exit_cb) {
+#ifdef WNOWAIT
+  struct uv__queue* queue;
+  uv_handle_t* handle;
+  uv_process_t* process;
+  siginfo_t info;
+  int err;
+#ifndef UV_USE_SIGCHLD
+  struct kevent event;
+  int event_registered;
+#endif
+
+  if (loop == NULL || adopted == NULL || pid <= 0 || exit_cb == NULL)
+    return UV_EINVAL;
+  uv__queue_foreach(queue, &loop->handle_queue) {
+    handle = uv__queue_data(queue, uv_handle_t, handle_queue);
+    if (handle == (uv_handle_t*) &adopted->handle)
+      return UV_EBUSY;
+  }
+  uv__queue_foreach(queue, &loop->process_handles) {
+    process = uv__queue_data(queue, uv_process_t, queue);
+    if (process->pid == pid)
+      return UV_EBUSY;
+  }
+  do {
+    memset(&info, 0, sizeof(info));
+    err = waitid(P_PID, (id_t) pid, &info, WEXITED | WNOHANG | WNOWAIT);
+  } while (err == -1 && errno == EINTR);
+  if (err == -1)
+    return UV__ERR(errno);
+
+#ifdef UV_USE_SIGCHLD
+  err = uv_signal_start(&loop->child_watcher, uv__chld, SIGCHLD);
+  if (err != 0)
+    return err;
+#else
+  event_registered = 1;
+  EV_SET(&event, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, 0);
+  do
+    err = kevent(loop->backend_fd, &event, 1, NULL, 0, NULL);
+  while (err == -1 && errno == EINTR);
+  if (err != 0) {
+    if (errno != ESRCH)
+      return UV__ERR(errno);
+    event_registered = 0;
+  }
+#endif
+
+  process = &adopted->handle;
+  uv__handle_init(loop, (uv_handle_t*) process, UV_PROCESS);
+  process->u.reserved[0] = NULL;
+  process->status = 0;
+  process->pid = pid;
+  process->exit_cb = uv__process_adopt_exit;
+  process->flags |= UV_HANDLE_PROCESS_ADOPTED;
+  adopted->exit_cb = exit_cb;
+  adopted->wait_error = 0;
+  adopted->owner_pid = getpid();
+#ifndef UV_USE_SIGCHLD
+  if (event_registered) {
+    process->flags |= UV_HANDLE_PROCESS_EVENT;
+    loop->nfds++;
+  } else
+    process->flags |= UV_HANDLE_REAP;
+#endif
+  uv__queue_insert_tail(&loop->process_handles, &process->queue);
+  uv__handle_start(process);
+  loop->flags |= UV_LOOP_REAP_CHILDREN;
+  return 0;
+#else
+  (void) loop;
+  (void) adopted;
+  (void) pid;
+  (void) exit_cb;
+  return UV_ENOSYS;
+#endif
+}
+
+
+int uv_process_adopt_wait(uv_process_adopt_t* adopted,
+                           int blocking,
+                           int64_t* exit_status,
+                           int* term_signal) {
+  uv_process_t* process;
+  int result;
+
+  if (adopted == NULL || exit_status == NULL || term_signal == NULL ||
+      (blocking != 0 && blocking != 1))
+    return UV_EINVAL;
+  process = &adopted->handle;
+  if (process->type != UV_PROCESS ||
+      !(process->flags & UV_HANDLE_PROCESS_ADOPTED) ||
+      uv__is_closing((const uv_handle_t*) process))
+    return UV_EINVAL;
+  if (adopted->owner_pid != getpid())
+    return UV__ERR(ECHILD);
+  if (!(process->flags & UV_HANDLE_ESRCH)) {
+    result = uv__process_adopt_reap(adopted, blocking ? 0 : WNOHANG);
+    if (result == 0)
+      return 0;
+  }
+  uv__process_adopt_unwatch(adopted);
+  uv__queue_remove(&process->queue);
+  uv__queue_init(&process->queue);
+  uv__handle_stop(process);
+  adopted->exit_cb = NULL;
+#ifdef UV_USE_SIGCHLD
+  if (uv__queue_empty(&process->loop->process_handles))
+    uv_signal_stop(&process->loop->child_watcher);
+#endif
+  if (adopted->wait_error != 0)
+    return adopted->wait_error;
+  *exit_status = WIFEXITED(process->status) ? WEXITSTATUS(process->status) : 0;
+  *term_signal = WIFSIGNALED(process->status) ? WTERMSIG(process->status) : 0;
+  return 1;
 }
 
 /*
@@ -1193,6 +1437,9 @@ error:
 int uv_process_kill(uv_process_t* process, int signum) {
   if (process->flags & UV_HANDLE_ESRCH)
     return UV_ESRCH;
+  if ((process->flags & UV_HANDLE_PROCESS_ADOPTED) &&
+      container_of(process, uv_process_adopt_t, handle)->owner_pid != getpid())
+    return UV_ESRCH;
   return uv_kill(process->pid, signum);
 }
 
@@ -1213,6 +1460,13 @@ int uv_kill(int pid, int signum) {
 
 
 void uv__process_close(uv_process_t* handle) {
+  if (handle->flags & UV_HANDLE_PROCESS_ADOPTED) {
+    uv_process_adopt_t* adopted;
+    adopted = container_of(handle, uv_process_adopt_t, handle);
+    uv__process_adopt_unwatch(adopted);
+    adopted->exit_cb = NULL;
+    handle->flags |= UV_HANDLE_ESRCH;
+  }
   /* Warning: if UV_HANDLE_ESRCH is not set, the caller is creating a zombie
    * that we cannot reap. We assume here that it is intentional, and that the
    * user will be wise and cleanup later. */

@@ -451,6 +451,12 @@ int uv_run(uv_loop_t* loop, uv_run_mode mode) {
     uv__run_idle(loop);
     uv__run_prepare(loop);
 
+    if (loop->flags & UV_LOOP_REAP_CHILDREN) {
+      loop->flags &= ~UV_LOOP_REAP_CHILDREN;
+      uv__wait_children(loop);
+      can_sleep = 0;
+    }
+
     timeout = 0;
     if ((mode == UV_RUN_ONCE && can_sleep) || mode == UV_RUN_DEFAULT)
       timeout = uv__backend_timeout(loop);
