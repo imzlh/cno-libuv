@@ -57,6 +57,8 @@ static int uv__interrupt_signal_number(void) {
 # if defined(__linux__) && defined(SIGRTMIN) && defined(SIGRTMAX)
   const int signal_number = SIGRTMIN + 5;
   return signal_number <= SIGRTMAX ? signal_number : -1;
+# elif defined(SIGUSR2)
+  return SIGUSR2;
 # else
   return -1;
 # endif
