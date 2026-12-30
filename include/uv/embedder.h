@@ -29,6 +29,14 @@ UV_EXTERN int uv_signal_ingress_init(uv_loop_t* loop,
                                     uv_signal_delivery_cb delivery_cb,
                                     void* opaque);
 
+/* Loop-thread APIs for a submitted asynchronous open before callback delivery.
+ * Interrupt retries up to a one-second deadline; zero confirms worker completion,
+ * not cancellation or callback delivery. Unsupported backends return UV_ENOSYS. */
+UV_EXTERN int uv_fs_interrupt_open(uv_fs_t* req);
+/* Returns one while thread-pool work is queued/running, zero when finished or
+ * cancelled, or a negative error for invalid requests/unsupported backends. */
+UV_EXTERN int uv_fs_open_is_pending(const uv_fs_t* req);
+
 #ifdef _WIN32
 /* Set a Windows TTY mode with terminal-generated signals optionally enabled. */
 UV_EXTERN int uv_tty_set_mode_with_cbreak(uv_tty_t* tty,

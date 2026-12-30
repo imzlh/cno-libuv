@@ -20,6 +20,7 @@
  */
 
 #include "uv-common.h"
+#include "uv/embedder.h"
 
 #if !defined(_WIN32)
 # include "unix/internal.h"
@@ -145,6 +146,38 @@ static unsigned int slow_work_thread_threshold(void) {
 
 static void uv__cancelled(struct uv__work* w) {
   abort();
+}
+
+int uv_fs_interrupt_open(uv_fs_t* req) {
+  if (req == NULL || req->type != UV_FS || req->fs_type != UV_FS_OPEN ||
+      req->cb == NULL || req->loop == NULL)
+    return UV_EINVAL;
+#ifdef _WIN32
+  return UV_ENOSYS;
+#else
+  if (req->work_req.done == NULL)
+    return UV_ENOSYS;
+  return uv__work_interrupt(&req->work_req);
+#endif
+}
+
+int uv_fs_open_is_pending(const uv_fs_t* req) {
+  if (req == NULL || req->type != UV_FS || req->fs_type != UV_FS_OPEN ||
+      req->cb == NULL || req->loop == NULL)
+    return UV_EINVAL;
+#ifdef _WIN32
+  return UV_ENOSYS;
+#else
+  const struct uv__work* work = &req->work_req;
+  int pending;
+  if (work->done == NULL)
+    return UV_ENOSYS;
+  uv_mutex_lock(&req->loop->wq_mutex);
+  pending = work->work != NULL && work->work != uv__cancelled &&
+      !atomic_load_explicit(&work->work_completed, memory_order_acquire);
+  uv_mutex_unlock(&req->loop->wq_mutex);
+  return pending;
+#endif
 }
 
 
