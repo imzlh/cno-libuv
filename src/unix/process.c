@@ -20,6 +20,7 @@
  */
 
 #include "uv.h"
+#include "uv/embedder.h"
 #include "internal.h"
 
 #include <stdio.h>
@@ -31,6 +32,9 @@
 
 #include <sys/types.h>
 #include <sys/wait.h>
+#ifdef UV__PROCESS_HAS_RUSAGE
+# include <sys/resource.h>
+#endif
 #include <unistd.h>
 #include <fcntl.h>
 #include <spawn.h>
@@ -131,6 +135,10 @@ void uv__wait_children(uv_loop_t* loop) {
   struct uv__queue pending;
   struct uv__queue* q;
   struct uv__queue* h;
+#ifdef UV__PROCESS_HAS_RUSAGE
+  struct rusage usage;
+  uv_process_rusage_t* rusage;
+#endif
 
   uv__queue_init(&pending);
 
@@ -150,9 +158,15 @@ void uv__wait_children(uv_loop_t* loop) {
     options = WNOHANG;
 #endif
 
-    do
-      pid = waitpid(process->pid, &status, options);
-    while (pid == -1 && errno == EINTR);
+    do {
+#ifdef UV__PROCESS_HAS_RUSAGE
+      rusage = process->u.reserved[0];
+      if (rusage != NULL)
+        pid = wait4(process->pid, &status, options, &usage);
+      else
+#endif
+        pid = waitpid(process->pid, &status, options);
+    } while (pid == -1 && errno == EINTR);
 
 #ifdef UV_USE_SIGCHLD
     if (pid == 0) /* Not yet exited */
@@ -168,6 +182,12 @@ void uv__wait_children(uv_loop_t* loop) {
     }
 
     assert(pid == process->pid);
+#ifdef UV__PROCESS_HAS_RUSAGE
+    if (rusage != NULL) {
+      uv__rusage_set(&rusage->usage, &usage);
+      rusage->available = 1;
+    }
+#endif
     process->flags |= UV_HANDLE_ESRCH; /* pid is no longer valid (or unique) */
     process->status = status;
     uv__queue_remove(&process->queue);
@@ -1038,6 +1058,7 @@ int uv_spawn(uv_loop_t* loop,
 #if defined(__APPLE__) && (TARGET_OS_TV || TARGET_OS_WATCH)
   /* fork is marked __WATCHOS_PROHIBITED __TVOS_PROHIBITED. */
   uv__handle_init(loop, (uv_handle_t*)process, UV_PROCESS);
+  process->u.reserved[0] = NULL;
   QUEUE_INIT(&process->queue);
   process->status = 0;
   process->pid = 0;
@@ -1062,6 +1083,7 @@ int uv_spawn(uv_loop_t* loop,
                               UV_PROCESS_WINDOWS_VERBATIM_ARGUMENTS)));
 
   uv__handle_init(loop, (uv_handle_t*)process, UV_PROCESS);
+  process->u.reserved[0] = NULL;
   uv__queue_init(&process->queue);
   process->status = 0;
   process->pid = 0;

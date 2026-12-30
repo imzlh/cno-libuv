@@ -29,6 +29,17 @@ UV_EXTERN int uv_signal_ingress_init(uv_loop_t* loop,
                                     uv_signal_delivery_cb delivery_cb,
                                     void* opaque);
 
+typedef struct {
+  uv_rusage_t usage;
+  int available;
+} uv_process_rusage_t;
+
+/* Register after uv_spawn(), before running the loop. Storage must remain live
+ * through the process close callback; available is set before the exit callback.
+ * Unsupported platforms return UV_ENOSYS without modifying storage. */
+UV_EXTERN int uv_process_capture_rusage(uv_process_t* process,
+                                       uv_process_rusage_t* rusage);
+
 /* Loop-thread APIs for a submitted asynchronous open before callback delivery.
  * Interrupt retries up to a one-second deadline; zero confirms worker completion,
  * not cancellation or callback delivery. Unsupported backends return UV_ENOSYS. */

@@ -52,6 +52,11 @@
 extern int snprintf(char*, size_t, const char*, ...);
 #endif
 
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__) || \
+    defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+# define UV__PROCESS_HAS_RUSAGE 1
+#endif
+
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define ARRAY_END(a)  ((a) + ARRAY_SIZE(a))
 

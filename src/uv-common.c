@@ -212,6 +212,26 @@ int uv_signal_ingress_init(uv_loop_t* loop,
 }
 
 
+int uv_process_capture_rusage(uv_process_t* process,
+                              uv_process_rusage_t* rusage) {
+  if (process == NULL || rusage == NULL || process->type != UV_PROCESS ||
+      !uv_is_active((const uv_handle_t*) process) ||
+      uv_is_closing((const uv_handle_t*) process) ||
+      (process->flags & UV_HANDLE_ESRCH))
+    return UV_EINVAL;
+
+#ifdef UV__PROCESS_HAS_RUSAGE
+  if (process->u.reserved[0] != NULL)
+    return UV_EBUSY;
+  memset(rusage, 0, sizeof(*rusage));
+  process->u.reserved[0] = rusage;
+  return 0;
+#else
+  return UV_ENOSYS;
+#endif
+}
+
+
 uv_buf_t uv_buf_init(char* base, unsigned int len) {
   uv_buf_t buf;
   buf.base = base;

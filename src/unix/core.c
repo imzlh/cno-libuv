@@ -1108,33 +1108,28 @@ int uv__fd_exists(uv_loop_t* loop, int fd) {
 }
 
 
-static int uv__getrusage(int who, uv_rusage_t* rusage) {
-  struct rusage usage;
+void uv__rusage_set(uv_rusage_t* rusage, const struct rusage* usage) {
+  rusage->ru_utime.tv_sec = usage->ru_utime.tv_sec;
+  rusage->ru_utime.tv_usec = usage->ru_utime.tv_usec;
 
-  if (getrusage(who, &usage))
-    return UV__ERR(errno);
-
-  rusage->ru_utime.tv_sec = usage.ru_utime.tv_sec;
-  rusage->ru_utime.tv_usec = usage.ru_utime.tv_usec;
-
-  rusage->ru_stime.tv_sec = usage.ru_stime.tv_sec;
-  rusage->ru_stime.tv_usec = usage.ru_stime.tv_usec;
+  rusage->ru_stime.tv_sec = usage->ru_stime.tv_sec;
+  rusage->ru_stime.tv_usec = usage->ru_stime.tv_usec;
 
 #if !defined(__MVS__) && !defined(__HAIKU__)
-  rusage->ru_maxrss = usage.ru_maxrss;
-  rusage->ru_ixrss = usage.ru_ixrss;
-  rusage->ru_idrss = usage.ru_idrss;
-  rusage->ru_isrss = usage.ru_isrss;
-  rusage->ru_minflt = usage.ru_minflt;
-  rusage->ru_majflt = usage.ru_majflt;
-  rusage->ru_nswap = usage.ru_nswap;
-  rusage->ru_inblock = usage.ru_inblock;
-  rusage->ru_oublock = usage.ru_oublock;
-  rusage->ru_msgsnd = usage.ru_msgsnd;
-  rusage->ru_msgrcv = usage.ru_msgrcv;
-  rusage->ru_nsignals = usage.ru_nsignals;
-  rusage->ru_nvcsw = usage.ru_nvcsw;
-  rusage->ru_nivcsw = usage.ru_nivcsw;
+  rusage->ru_maxrss = usage->ru_maxrss;
+  rusage->ru_ixrss = usage->ru_ixrss;
+  rusage->ru_idrss = usage->ru_idrss;
+  rusage->ru_isrss = usage->ru_isrss;
+  rusage->ru_minflt = usage->ru_minflt;
+  rusage->ru_majflt = usage->ru_majflt;
+  rusage->ru_nswap = usage->ru_nswap;
+  rusage->ru_inblock = usage->ru_inblock;
+  rusage->ru_oublock = usage->ru_oublock;
+  rusage->ru_msgsnd = usage->ru_msgsnd;
+  rusage->ru_msgrcv = usage->ru_msgrcv;
+  rusage->ru_nsignals = usage->ru_nsignals;
+  rusage->ru_nvcsw = usage->ru_nvcsw;
+  rusage->ru_nivcsw = usage->ru_nivcsw;
 #endif
 
   /* Most platforms report ru_maxrss in kilobytes; macOS and Solaris are
@@ -1145,7 +1140,16 @@ static int uv__getrusage(int who, uv_rusage_t* rusage) {
 #elif defined(__sun)
   rusage->ru_maxrss *= getpagesize() / 1024;  /* Solaris reports pages. */
 #endif
+}
 
+
+static int uv__getrusage(int who, uv_rusage_t* rusage) {
+  struct rusage usage;
+
+  if (getrusage(who, &usage))
+    return UV__ERR(errno);
+
+  uv__rusage_set(rusage, &usage);
   return 0;
 }
 
