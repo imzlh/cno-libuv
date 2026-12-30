@@ -43,7 +43,7 @@ static void uv__fs_event_queue_readdirchanges(uv_loop_t* loop,
   if (!ReadDirectoryChangesW(handle->dir_handle,
                              handle->buffer,
                              uv_directory_watcher_buffer_size,
-                             (handle->flags & UV_FS_EVENT_RECURSIVE) ? TRUE : FALSE,
+                             (handle->flags & UV_HANDLE_FS_EVENT_RECURSIVE) ? TRUE : FALSE,
                              FILE_NOTIFY_CHANGE_FILE_NAME      |
                                FILE_NOTIFY_CHANGE_DIR_NAME     |
                                FILE_NOTIFY_CHANGE_ATTRIBUTES   |
@@ -174,6 +174,9 @@ int uv_fs_event_start(uv_fs_event_t* handle,
   if (uv__is_active(handle))
     return UV_EINVAL;
 
+  handle->flags &= ~UV_HANDLE_FS_EVENT_RECURSIVE;
+  if (flags & UV_FS_EVENT_RECURSIVE)
+    handle->flags |= UV_HANDLE_FS_EVENT_RECURSIVE;
   handle->cb = cb;
   handle->path = uv__strdup(path);
   if (!handle->path) {
@@ -310,7 +313,7 @@ short_path_done:
   if (!ReadDirectoryChangesW(handle->dir_handle,
                              handle->buffer,
                              uv_directory_watcher_buffer_size,
-                             (flags & UV_FS_EVENT_RECURSIVE) ? TRUE : FALSE,
+                             (handle->flags & UV_HANDLE_FS_EVENT_RECURSIVE) ? TRUE : FALSE,
                              FILE_NOTIFY_CHANGE_FILE_NAME      |
                                FILE_NOTIFY_CHANGE_DIR_NAME     |
                                FILE_NOTIFY_CHANGE_ATTRIBUTES   |
@@ -369,6 +372,7 @@ error_uv:
 
   if (uv__is_active(handle))
     uv__handle_stop(handle);
+  handle->flags &= ~UV_HANDLE_FS_EVENT_RECURSIVE;
 
   uv__free(short_path);
 
@@ -386,6 +390,7 @@ int uv_fs_event_stop(uv_fs_event_t* handle) {
   }
 
   uv__handle_stop(handle);
+  handle->flags &= ~UV_HANDLE_FS_EVENT_RECURSIVE;
 
   if (handle->filew) {
     uv__free(handle->filew);

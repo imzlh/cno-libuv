@@ -142,6 +142,7 @@ enum {
 
   UV_HANDLE_FS_EVENT_DETAILS            = 0x01000000,
   UV_HANDLE_FS_EVENT_OVERFLOW_PENDING   = 0x02000000,
+  UV_HANDLE_FS_EVENT_RECURSIVE          = 0x04000000,
 
   /* Only used by uv_process_t handles. */
   UV_HANDLE_ESRCH                       = 0x01000000,
