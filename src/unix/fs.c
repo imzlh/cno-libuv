@@ -27,6 +27,7 @@
  */
 
 #include "uv.h"
+#include "uv/embedder.h"
 #include "internal.h"
 
 #include <errno.h>
@@ -2054,20 +2055,41 @@ int uv_fs_mkstemp(uv_loop_t* loop,
 }
 
 
+static int uv__fs_open_submit(uv_loop_t* loop,
+                              uv_fs_t* req,
+                              const char* path,
+                              int flags,
+                              int mode,
+                              uv_fs_cb cb,
+                              int use_threadpool) {
+  INIT(OPEN);
+  PATH;
+  req->flags = flags;
+  req->mode = mode;
+  if (cb != NULL && !use_threadpool)
+    if (uv__iou_fs_open(loop, req))
+      return 0;
+  POST;
+}
+
+
 int uv_fs_open(uv_loop_t* loop,
                uv_fs_t* req,
                const char* path,
                int flags,
                int mode,
                uv_fs_cb cb) {
-  INIT(OPEN);
-  PATH;
-  req->flags = flags;
-  req->mode = mode;
-  if (cb != NULL)
-    if (uv__iou_fs_open(loop, req))
-      return 0;
-  POST;
+  return uv__fs_open_submit(loop, req, path, flags, mode, cb, 0);
+}
+
+
+int uv_fs_open_threadpool(uv_loop_t* loop,
+                          uv_fs_t* req,
+                          const char* path,
+                          int flags,
+                          int mode,
+                          uv_fs_cb cb) {
+  return uv__fs_open_submit(loop, req, path, flags, mode, cb, 1);
 }
 
 

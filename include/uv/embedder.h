@@ -90,6 +90,15 @@ UV_EXTERN int uv_fs_event_start_detailed(uv_fs_event_t* handle,
                                          const char* path,
                                          unsigned int flags);
 
+#ifndef _WIN32
+UV_EXTERN int uv_fs_open_threadpool(uv_loop_t* loop,
+                                     uv_fs_t* req,
+                                     const char* path,
+                                     int flags,
+                                     int mode,
+                                     uv_fs_cb cb);
+#endif
+
 /* Loop-thread APIs for a submitted asynchronous open before callback delivery.
  * Interrupt retries up to a one-second deadline; zero confirms worker completion,
  * not cancellation or callback delivery. Unsupported backends return UV_ENOSYS. */
