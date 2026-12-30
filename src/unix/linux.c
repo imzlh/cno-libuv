@@ -24,6 +24,7 @@
  */
 
 #include "uv.h"
+#include "uv/embedder.h"
 #include "internal.h"
 
 #include <inttypes.h>
@@ -2618,7 +2619,10 @@ static int uv__inotify_fork(uv_loop_t* loop, struct watcher_list* root) {
       handle = uv__queue_data(q, uv_fs_event_t, watchers);
       tmp_path = handle->path;
       handle->path = NULL;
-      err = uv_fs_event_start(handle, handle->cb, tmp_path, 0);
+      if (handle->flags & UV_HANDLE_FS_EVENT_DETAILS)
+        err = uv_fs_event_start_detailed(handle, handle->cb, tmp_path, 0);
+      else
+        err = uv_fs_event_start(handle, handle->cb, tmp_path, 0);
       uv__free(tmp_path);
       if (err)
         return err;
@@ -2653,6 +2657,7 @@ void uv__inotify_read(uv_loop_t* loop, uv__io_t* dummy, unsigned int events) {
   struct uv__queue queue;
   struct uv__queue* q;
   const char* path;
+  int details;
   ssize_t size;
   const char *p;
   /* needs to be large enough for sizeof(inotify_event) + strlen(path) */
@@ -2679,6 +2684,24 @@ void uv__inotify_read(uv_loop_t* loop, uv__io_t* dummy, unsigned int events) {
         events |= UV_CHANGE;
       if (e->mask & ~(IN_ATTRIB|IN_MODIFY))
         events |= UV_RENAME;
+
+      details = 0;
+      if (e->mask & IN_CREATE)
+        details |= UV_FS_EVENT_DETAIL_CREATE;
+      if (e->mask & (IN_DELETE|IN_DELETE_SELF))
+        details |= UV_FS_EVENT_DETAIL_REMOVE;
+      if (e->mask & IN_MOVED_FROM)
+        details |= UV_FS_EVENT_DETAIL_MOVE_FROM;
+      if (e->mask & IN_MOVED_TO)
+        details |= UV_FS_EVENT_DETAIL_MOVE_TO;
+      if (e->mask & IN_MOVE_SELF)
+        details |= UV_FS_EVENT_DETAIL_MOVE_SELF;
+      if (e->mask & (IN_ATTRIB|IN_MODIFY))
+        details |= UV_FS_EVENT_DETAIL_MODIFY;
+      if (e->mask & IN_ISDIR)
+        details |= UV_FS_EVENT_DETAIL_DIRECTORY;
+      if (e->len == 0)
+        details |= UV_FS_EVENT_DETAIL_SELF;
 
       w = find_watcher(loop, e->wd);
       if (w == NULL)
@@ -2710,7 +2733,8 @@ void uv__inotify_read(uv_loop_t* loop, uv__io_t* dummy, unsigned int events) {
         uv__queue_remove(q);
         uv__queue_insert_tail(&w->watchers, q);
 
-        h->cb(h, path, events, 0);
+        h->cb(h, path, events |
+              ((h->flags & UV_HANDLE_FS_EVENT_DETAILS) ? details : 0), 0);
       }
       /* done iterating, time to (maybe) free empty watcher_list */
       w->iterating = 0;
@@ -2775,6 +2799,7 @@ int uv_fs_event_start(uv_fs_event_t* handle,
   RB_INSERT(watcher_root, uv__inotify_watchers(loop), w);
 
 no_insert:
+  handle->flags &= ~UV_HANDLE_FS_EVENT_DETAILS;
   uv__handle_start(handle);
   uv__queue_insert_tail(&w->watchers, &handle->watchers);
   handle->path = w->path;

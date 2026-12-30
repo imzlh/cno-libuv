@@ -232,6 +232,30 @@ int uv_process_capture_rusage(uv_process_t* process,
 }
 
 
+int uv_fs_event_start_detailed(uv_fs_event_t* handle,
+                                uv_fs_event_cb cb,
+                                const char* path,
+                                unsigned int flags) {
+#if defined(__linux__)
+  int err;
+#endif
+
+  if (handle == NULL || handle->type != UV_FS_EVENT || handle->loop == NULL ||
+      cb == NULL || path == NULL || uv_is_closing((const uv_handle_t*) handle))
+    return UV_EINVAL;
+
+#if defined(__linux__)
+  err = uv_fs_event_start(handle, cb, path, flags);
+  if (err == 0)
+    handle->flags |= UV_HANDLE_FS_EVENT_DETAILS;
+  return err;
+#else
+  (void) flags;
+  return UV_ENOSYS;
+#endif
+}
+
+
 uv_buf_t uv_buf_init(char* base, unsigned int len) {
   uv_buf_t buf;
   buf.base = base;

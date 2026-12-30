@@ -40,6 +40,23 @@ typedef struct {
 UV_EXTERN int uv_process_capture_rusage(uv_process_t* process,
                                        uv_process_rusage_t* rusage);
 
+enum uv_fs_event_detail {
+  UV_FS_EVENT_DETAIL_CREATE = 0x0100,
+  UV_FS_EVENT_DETAIL_REMOVE = 0x0200,
+  UV_FS_EVENT_DETAIL_MOVE_FROM = 0x0400,
+  UV_FS_EVENT_DETAIL_MOVE_TO = 0x0800,
+  UV_FS_EVENT_DETAIL_MOVE_SELF = 0x1000,
+  UV_FS_EVENT_DETAIL_MODIFY = 0x2000,
+  UV_FS_EVENT_DETAIL_DIRECTORY = 0x4000,
+  UV_FS_EVENT_DETAIL_SELF = 0x8000,
+  UV_FS_EVENT_DETAIL_MASK = 0xff00
+};
+
+UV_EXTERN int uv_fs_event_start_detailed(uv_fs_event_t* handle,
+                                         uv_fs_event_cb cb,
+                                         const char* path,
+                                         unsigned int flags);
+
 /* Loop-thread APIs for a submitted asynchronous open before callback delivery.
  * Interrupt retries up to a one-second deadline; zero confirms worker completion,
  * not cancellation or callback delivery. Unsupported backends return UV_ENOSYS. */
