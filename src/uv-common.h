@@ -449,6 +449,7 @@ struct uv__iou {
   uint32_t* cqhead;
   uint32_t* cqtail;
   uint32_t cqmask;
+  uint32_t cqnext;
   void* sq;   /* pointer to munmap() on event loop teardown */
   void* cqe;  /* pointer to array of struct uv__io_uring_cqe */
   void* sqe;  /* pointer to array of struct uv__io_uring_sqe */

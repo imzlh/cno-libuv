@@ -427,6 +427,8 @@ int uv__iou_fs_fsync_or_fdatasync(uv_loop_t* loop,
 int uv__iou_fs_link(uv_loop_t* loop, uv_fs_t* req);
 int uv__iou_fs_mkdir(uv_loop_t* loop, uv_fs_t* req);
 int uv__iou_fs_open(uv_loop_t* loop, uv_fs_t* req);
+int uv__iou_interrupt_open(uv_fs_t* req);
+int uv__iou_open_is_pending(const uv_fs_t* req);
 int uv__iou_fs_read_or_write(uv_loop_t* loop,
                              uv_fs_t* req,
                              int is_read);

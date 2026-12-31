@@ -144,6 +144,13 @@ enum {
 };
 
 enum {
+  UV__IOSQE_ASYNC = 1u << 4,
+  UV__IOU_CANCEL_TAG = 1,
+};
+
+STATIC_ASSERT(_Alignof(uv_fs_t) >= 2);
+
+enum {
   UV__IORING_FEAT_SINGLE_MMAP = 1u,
   UV__IORING_FEAT_NODROP = 2u,
   UV__IORING_FEAT_RSRC_TAGS = 1024u,  /* linux v5.13 */
@@ -153,6 +160,7 @@ enum {
   UV__IORING_OP_READV = 1,
   UV__IORING_OP_WRITEV = 2,
   UV__IORING_OP_FSYNC = 3,
+  UV__IORING_OP_ASYNC_CANCEL = 14,
   UV__IORING_OP_OPENAT = 18,
   UV__IORING_OP_CLOSE = 19,
   UV__IORING_OP_STATX = 21,
@@ -493,8 +501,10 @@ int uv__iou_cancel(uv_loop_t* loop, uv_fs_t* req) {
   memset(&reg, 0, sizeof(reg));
   reg.addr = (uintptr_t) req;
   reg.fd = -1;
-  reg.timeout.tv_sec = -1;
-  reg.timeout.tv_nsec = -1;
+  if (req->fs_type != UV_FS_OPEN) {
+    reg.timeout.tv_sec = -1;
+    reg.timeout.tv_nsec = -1;
+  }
 
   rc = uv__io_uring_register(iou->ringfd,
                              UV__IORING_REGISTER_SYNC_CANCEL,
@@ -653,6 +663,7 @@ static void uv__iou_init(int epollfd,
   iou->cqhead = (uint32_t*) (sq + params.cq_off.head);
   iou->cqtail = (uint32_t*) (sq + params.cq_off.tail);
   iou->cqmask = *(uint32_t*) (sq + params.cq_off.ring_mask);
+  iou->cqnext = 0;
   iou->sq = sq;
   iou->cqe = sq + params.cq_off.cqes;
   iou->sqe = sqe;
@@ -850,6 +861,8 @@ static struct uv__io_uring_sqe* uv__iou_get_sqe(struct uv__iou* iou,
   sqe = iou->sqe;
   sqe = &sqe[slot];
   memset(sqe, 0, sizeof(*sqe));
+  if (req == NULL)
+    return sqe;
   sqe->user_data = (uintptr_t) req;
 
   /* Pacify uv_cancel(). */
@@ -872,6 +885,7 @@ static void uv__iou_submit(struct uv__iou* iou) {
                         *iou->sqtail + 1,
                         memory_order_release);
 
+  atomic_thread_fence(memory_order_seq_cst);
   flags = atomic_load_explicit((_Atomic uint32_t*) iou->sqflags,
                                memory_order_acquire);
 
@@ -1028,10 +1042,93 @@ int uv__iou_fs_open(uv_loop_t* loop, uv_fs_t* req) {
   sqe->len = req->mode;
   sqe->opcode = UV__IORING_OP_OPENAT;
   sqe->open_flags = req->flags | O_CLOEXEC;
+  if (!(req->flags & O_NONBLOCK) && (req->flags & O_ACCMODE) != O_RDWR)
+    sqe->flags |= UV__IOSQE_ASYNC;
+  atomic_init(&req->work_req.interrupt_requested, 0);
+  atomic_init(&req->work_req.work_completed, 0);
 
   uv__iou_submit(iou);
 
   return 1;
+}
+
+
+static int uv__iou_open_status(const uv_fs_t* req) {
+  const struct uv__io_uring_cqe* entries;
+  const struct uv__io_uring_cqe* entry;
+  const struct uv__iou* iou;
+  uint32_t index;
+  uint32_t tail;
+  int status;
+
+  iou = &uv__get_internal_fields(req->loop)->iou;
+  if (iou->ringfd < 0 || req->work_req.loop != req->loop)
+    return UV_ENOSYS;
+  if (atomic_load_explicit(&req->work_req.work_completed, memory_order_relaxed))
+    return req->result == -EOPNOTSUPP ? UV_EBUSY : 0;
+
+  entries = iou->cqe;
+  tail = atomic_load_explicit((_Atomic uint32_t*) iou->cqtail,
+                              memory_order_acquire);
+  status = 1;
+  for (index = iou->cqnext; index != tail; index++) {
+    entry = &entries[index & iou->cqmask];
+    if (entry->user_data == (uintptr_t) req)
+      return entry->res == -EOPNOTSUPP ? UV_EBUSY : 0;
+    if (entry->user_data == ((uintptr_t) req | UV__IOU_CANCEL_TAG) &&
+        entry->res < 0 && entry->res != -EALREADY)
+      status = UV_EBUSY;
+  }
+  if (tail - *iou->cqhead > iou->cqmask ||
+      (atomic_load_explicit((_Atomic uint32_t*) iou->sqflags,
+                             memory_order_acquire) & UV__IORING_SQ_CQ_OVERFLOW))
+    return UV_EBUSY;
+  return status;
+}
+
+
+int uv__iou_open_is_pending(const uv_fs_t* req) {
+  int status;
+
+  status = uv__iou_open_status(req);
+  return status == UV_EBUSY ? 1 : status;
+}
+
+
+int uv__iou_interrupt_open(uv_fs_t* req) {
+  struct uv__io_uring_sqe* sqe;
+  struct uv__iou* iou;
+  uint64_t deadline;
+  int pending;
+
+  pending = uv__iou_open_status(req);
+  if (pending <= 0)
+    return pending;
+
+  iou = &uv__get_internal_fields(req->loop)->iou;
+  if (!uv__work_interrupt_requested(&req->work_req)) {
+    sqe = uv__iou_get_sqe(iou, req->loop, NULL);
+    if (sqe == NULL)
+      return UV_EBUSY;
+    sqe->opcode = UV__IORING_OP_ASYNC_CANCEL;
+    sqe->fd = -1;
+    sqe->addr = (uintptr_t) req;
+    sqe->user_data = (uintptr_t) req | UV__IOU_CANCEL_TAG;
+    atomic_store_explicit(&req->work_req.interrupt_requested,
+                          1,
+                          memory_order_relaxed);
+    uv__iou_submit(iou);
+  }
+
+  deadline = uv_hrtime() + UINT64_C(1000000000);
+  for (;;) {
+    pending = uv__iou_open_status(req);
+    if (pending <= 0)
+      return pending;
+    if (uv_hrtime() >= deadline)
+      return UV_EBUSY;
+    uv_sleep(1);
+  }
 }
 
 
@@ -1255,21 +1352,39 @@ static void uv__poll_io_uring(uv_loop_t* loop, struct uv__iou* iou) {
   for (i = head; i != tail; i++) {
     e = &cqe[i & mask];
 
-    req = (uv_fs_t*) (uintptr_t) e->user_data;
+    iou->cqnext = i + 1;
+    req = (uv_fs_t*) ((uintptr_t) e->user_data & ~(uintptr_t) UV__IOU_CANCEL_TAG);
     assert(req->type == UV_FS);
+
+    if (e->user_data & UV__IOU_CANCEL_TAG) {
+      assert(req->fs_type == UV_FS_OPEN);
+      atomic_store_explicit(&req->work_req.interrupt_requested,
+                            0,
+                            memory_order_relaxed);
+      if (!atomic_load_explicit(&req->work_req.work_completed,
+                                memory_order_relaxed))
+        continue;
+    } else {
+      req->result = e->res;
+      if (req->fs_type == UV_FS_OPEN &&
+          uv__work_interrupt_requested(&req->work_req)) {
+        atomic_store_explicit(&req->work_req.work_completed,
+                              1,
+                              memory_order_relaxed);
+        continue;
+      }
+    }
 
     uv__req_unregister(loop);
     iou->in_flight--;
 
     /* If the op is not supported by the kernel retry using the thread pool */
-    if (e->res == -EOPNOTSUPP) {
+    if (req->result == -EOPNOTSUPP) {
+      req->result = 0;
       uv__iou_fs_cleanup_fallback(req);
       uv__fs_post(loop, req);
       continue;
     }
-
-    /* io_uring stores error codes as negative numbers, same as libuv. */
-    req->result = e->res;
 
     switch (req->fs_type) {
       case UV_FS_FSTAT:

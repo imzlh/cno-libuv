@@ -100,10 +100,10 @@ UV_EXTERN int uv_fs_open_threadpool(uv_loop_t* loop,
 #endif
 
 /* Loop-thread APIs for a submitted asynchronous open before callback delivery.
- * Interrupt retries up to a one-second deadline; zero confirms worker completion,
+ * Interrupt waits up to one second; zero confirms the open has completed,
  * not cancellation or callback delivery. Unsupported backends return UV_ENOSYS. */
 UV_EXTERN int uv_fs_interrupt_open(uv_fs_t* req);
-/* Returns one while thread-pool work is queued/running, zero when finished or
+/* Returns one while the open is queued/running, zero when finished or
  * cancelled, or a negative error for invalid requests/unsupported backends. */
 UV_EXTERN int uv_fs_open_is_pending(const uv_fs_t* req);
 

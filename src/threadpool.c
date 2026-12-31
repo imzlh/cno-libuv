@@ -176,8 +176,13 @@ int uv_fs_interrupt_open(uv_fs_t* req) {
 #ifdef _WIN32
   return UV_ENOSYS;
 #else
-  if (req->work_req.done == NULL)
+  if (req->work_req.done == NULL) {
+#ifdef __linux__
+    return uv__iou_interrupt_open(req);
+#else
     return UV_ENOSYS;
+#endif
+  }
   return uv__work_interrupt(&req->work_req);
 #endif
 }
@@ -191,8 +196,13 @@ int uv_fs_open_is_pending(const uv_fs_t* req) {
 #else
   const struct uv__work* work = &req->work_req;
   int pending;
-  if (work->done == NULL)
+  if (work->done == NULL) {
+#ifdef __linux__
+    return uv__iou_open_is_pending(req);
+#else
     return UV_ENOSYS;
+#endif
+  }
   uv_mutex_lock(&req->loop->wq_mutex);
   pending = work->work != NULL && work->work != uv__cancelled &&
       !atomic_load_explicit(&work->work_completed, memory_order_acquire);
