@@ -212,6 +212,7 @@ static void worker(void* arg) {
 
   uv_thread_setname("libuv-worker");
 #ifndef _WIN32
+  const uv_thread_t thread = uv_thread_self();
   const int interrupt_signal = uv__threadpool_interrupt_signal();
   if (interrupt_signal >= 0 && uv__threadpool_interrupt_reserved()) {
     sigset_t set;
@@ -277,14 +278,14 @@ static void worker(void* arg) {
       }
     }
 
-    uv_mutex_unlock(&mutex);
-
     w = uv__queue_data(q, struct uv__work, wq);
 #ifndef _WIN32
-    w->active_thread = uv_thread_self();
+    w->active_thread = thread;
     uv__current_work = w;
     atomic_store_explicit(&w->active_thread_valid, 1, memory_order_release);
 #endif
+    uv_mutex_unlock(&mutex);
+
     w->work(w);
 #ifndef _WIN32
     /* The interrupt waiter holds wq_mutex until this becomes visible. */
