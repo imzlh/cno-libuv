@@ -183,6 +183,10 @@ int uv_fs_interrupt_open(uv_fs_t* req) {
     return UV_ENOSYS;
 #endif
   }
+#ifdef __linux__
+  if (!uv__threadpool_interrupt_reserved())
+    return uv__fs_interrupt_fifo(req);
+#endif
   return uv__work_interrupt(&req->work_req);
 #endif
 }

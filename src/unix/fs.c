@@ -360,6 +360,78 @@ clobber:
 }
 
 
+#if defined(__linux__)
+static void uv__fs_pin_fifo(uv_fs_t* req) {
+  struct stat identity;
+  int descriptor;
+
+  if ((req->flags & (O_NONBLOCK | O_PATH | O_DIRECTORY)) ||
+      (req->flags & O_ACCMODE) == O_RDWR ||
+      (req->flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
+    return;
+
+  descriptor = open(req->path, O_PATH | O_CLOEXEC | (req->flags & O_NOFOLLOW));
+  if (descriptor < 0)
+    return;
+  if (fstat(descriptor, &identity) != 0 || !S_ISFIFO(identity.st_mode)) {
+    uv__close_nocheckstdio(descriptor);
+    return;
+  }
+
+  uv_mutex_lock(&req->loop->wq_mutex);
+  req->file = descriptor;
+  uv_mutex_unlock(&req->loop->wq_mutex);
+}
+
+
+int uv__fs_interrupt_fifo(uv_fs_t* req) {
+  struct uv__work* work;
+  uint64_t deadline;
+  char path[64];
+  int descriptor;
+  int flags;
+  int peer;
+  int result;
+
+  work = &req->work_req;
+  uv_mutex_lock(&req->loop->wq_mutex);
+  if (atomic_load_explicit(&work->work_completed, memory_order_acquire)) {
+    uv_mutex_unlock(&req->loop->wq_mutex);
+    return 0;
+  }
+  if (!atomic_load_explicit(&work->active_thread_valid, memory_order_acquire)) {
+    uv_mutex_unlock(&req->loop->wq_mutex);
+    return UV_EBUSY;
+  }
+  atomic_store_explicit(&work->interrupt_requested, 1, memory_order_release);
+  descriptor = req->file;
+  uv_mutex_unlock(&req->loop->wq_mutex);
+
+  if (descriptor >= 0)
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", descriptor);
+  flags = (req->flags & O_ACCMODE) == O_WRONLY ? O_RDONLY : O_WRONLY;
+  deadline = uv_hrtime() + UINT64_C(1000000000);
+  peer = -1;
+  result = 0;
+  while (!atomic_load_explicit(&work->work_completed, memory_order_acquire)) {
+    if (uv_hrtime() >= deadline) {
+      result = UV_EBUSY;
+      break;
+    }
+    if (descriptor >= 0 && peer < 0) {
+      peer = open(path, flags | O_NONBLOCK | O_CLOEXEC);
+      if (peer < 0 && errno != ENXIO && errno != EAGAIN && errno != EINTR)
+        return UV__ERR(errno);
+    }
+    uv_sleep(1);
+  }
+  if (peer >= 0)
+    uv__close_nocheckstdio(peer);
+  return result;
+}
+#endif
+
+
 static int uv__fs_open(uv_fs_t* req) {
 #ifdef O_CLOEXEC
   return open(req->path, req->flags | O_CLOEXEC, req->mode);
@@ -1719,16 +1791,22 @@ static void uv__fs_work(struct uv__work* w) {
 
   req = container_of(w, uv_fs_t, work_req);
   restore_sigmask = 0;
-  if (req->fs_type == UV_FS_OPEN && req->cb != NULL &&
-      uv__threadpool_interrupt_reserved()) {
-    int interrupt_signal;
+  if (req->fs_type == UV_FS_OPEN && req->cb != NULL) {
+    if (uv__threadpool_interrupt_reserved()) {
+      int interrupt_signal;
 
-    interrupt_signal = uv__threadpool_interrupt_signal();
-    sigemptyset(&interrupt_sigmask);
-    sigaddset(&interrupt_sigmask, interrupt_signal);
-    if (pthread_sigmask(SIG_UNBLOCK, &interrupt_sigmask, &saved_sigmask))
-      abort();
-    restore_sigmask = sigismember(&saved_sigmask, interrupt_signal);
+      interrupt_signal = uv__threadpool_interrupt_signal();
+      sigemptyset(&interrupt_sigmask);
+      sigaddset(&interrupt_sigmask, interrupt_signal);
+      if (pthread_sigmask(SIG_UNBLOCK, &interrupt_sigmask, &saved_sigmask))
+        abort();
+      restore_sigmask = sigismember(&saved_sigmask, interrupt_signal);
+    }
+#if defined(__linux__)
+    else {
+      uv__fs_pin_fifo(req);
+    }
+#endif
   }
   retry_on_eintr = !(req->fs_type == UV_FS_CLOSE ||
                      req->fs_type == UV_FS_READ);
@@ -1812,6 +1890,13 @@ static void uv__fs_done(struct uv__work* w, int status) {
 
   req = container_of(w, uv_fs_t, work_req);
   uv__req_unregister(req->loop);
+
+#if defined(__linux__)
+  if (req->fs_type == UV_FS_OPEN && req->file >= 0) {
+    uv__close_nocheckstdio(req->file);
+    req->file = -1;
+  }
+#endif
 
   if (status == UV_ECANCELED) {
     assert(req->result == 0);
@@ -2064,6 +2149,7 @@ static int uv__fs_open_submit(uv_loop_t* loop,
                               int use_threadpool) {
   INIT(OPEN);
   PATH;
+  req->file = -1;
   req->flags = flags;
   req->mode = mode;
   if (cb != NULL && !use_threadpool)
